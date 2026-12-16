@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MoPDF · Windows 文档阅读器</title>
-<meta name="description" content="用 MoPDF 阅读 PDF、电子书与漫画。实机预览八套明暗配色，下载适合你的 Windows 版本。">
-<meta property="og:title" content="MoPDF · 把时间留给阅读">
+<meta name="description" content="MoPDF 支持全文搜索、PDF 批注和多标签阅读。可下载 Windows x64、x86 和 ARM64 的安装版或便携版。">
+<meta property="og:title" content="MoPDF · Windows PDF 阅读器，支持全文搜索和批注">
 <meta property="og:image" content="https://raw.githubusercontent.com/mofan6/MoPDF/main/docs/images/cover.png">
 <meta property="og:description" content="Windows 桌面阅读器 · 八套明暗配色，目录、搜索与 PDF 批注。">
 <style>
@@ -28,6 +28,9 @@ nav a:not(.primary) { color:var(--ink) }
 img { display:block; width:100%; height:auto; border-radius:22px }
 main>a { display:block; margin-bottom:26px; border-radius:22px; box-shadow:0 15px 50px var(--shade) }
 section { margin:44px auto 54px; scroll-margin:24px }
+details { font-size:14px; color:var(--sub); margin:-6px 0 24px }
+summary { cursor:pointer; color:var(--accent); width:fit-content }
+details p { font-size:14px; max-width:70ch }
 h1,h2 { font-size:clamp(24px,3vw,32px); margin:0; line-height:1.4; letter-spacing:-.4px }
 p,footer { font-size:15px; color:var(--sub); margin:12px 0 21px }
 .download { gap:14px }
@@ -60,7 +63,11 @@ footer { border-top:1px solid var(--line); padding:22px 0; flex-wrap:wrap }
 <a class="primary" href="#download">下载 1.2.0</a>
 </nav></header>
 <main>
-<a href="images/home.png"><img src="images/cover.png" width="1600" height="840" alt="MoPDF 1.2.0 主界面实拍，紫藤暮雪浅色主题。点击查看原始截图。"></a>
+<a href="images/home.png"><img src="images/cover.png" width="1600" height="840" alt="MoPDF 1.2.0 主页。万页 PDF 测试中首屏约 0.3 秒，便携版免安装。"></a>
+<details>
+<summary>万页 PDF 打开速度实测</summary>
+<p>使用 MoPDF 1.2.0 的 Windows x64 便携版，在同一台电脑上连续三次启动程序，打开同一份 10,000 页、25.5 MiB 的合成 PDF。每页包含文字、表格和矢量折线图。从启动到第一页显示，三次用时分别为 531、294 和 303 毫秒，中位数约 0.3 秒。实际速度取决于设备和文档内容。</p>
+</details>
 <section id="download">
 <h1>下载 MoPDF 1.2.0</h1>
 <p>在 Windows 上阅读 PDF、电子书和漫画。安装版会添加开始菜单快捷方式，便携版解压后即可运行。</p>
@@ -86,12 +93,12 @@ footer { border-top:1px solid var(--line); padding:22px 0; flex-wrap:wrap }
 </div>
 <p>可在“设置 → 系统 → 系统信息”查看系统类型。此版本未做数字签名。<a href="SHA256SUMS.txt">核对 SHA-256</a></p>
 </section>
-<a href="images/reading.png"><img src="images/study.png" width="1600" height="840" loading="lazy" alt="阅读界面实拍。按 F12 显示目录，按 Ctrl + F 搜索正文。"></a>
-<a href="images/themes.png"><img src="images/color.png" width="1600" height="840" loading="lazy" alt="Ctrl + K 打开设置，八套配色各有浅色和深色版本。"></a>
+<a href="images/reading.png"><img src="images/study.png" width="1600" height="840" loading="lazy" alt="按 F12 显示目录，按 Ctrl + F 全文搜索。选中文字，按 A 添加高亮。"></a>
+<a href="images/themes.png"><img src="images/color.png" width="1600" height="840" loading="lazy" alt="8 套主题可一键切换明暗，界面和 PDF 颜色可单独调整。"></a>
 <section>
 <h2>夜间阅读 <a href="images/night.png">查看原图 ↗</a></h2>
-<p>点击太阳或月亮切换界面明暗。需要同时反转纸张颜色时，按 Shift + I。</p>
-<img src="images/night.png" width="1538" height="999" loading="lazy" alt="雨过天青深色模式主页">
+<p>“雨过天青”的深色模式。点击窗口右上角的太阳图标即可切回浅色。</p>
+<img src="images/night.png" width="1538" height="998" loading="lazy" alt="雨过天青深色模式主页">
 </section>
 </main>
 <footer><a href="https://github.com/mofan6/MoPDF">MoPDF · GitHub</a>
