@@ -12,8 +12,8 @@ arch=args.arch
 platform={'x64':'x64','x86':'Win32','arm64':'ARM64'}[arch]
 out=Path('../out')/('mopdf' if arch=='x64' else 'mopdf-'+arch)
 out.mkdir(parents=True,exist_ok=True)
-if (src.parent/'msvc'/'VC').exists() and not os.environ.get('VCToolsInstallDir'):
-    tools=src.parent/'msvc'
+tools=Path(os.environ.get('MOPDF_MSVC_ROOT',src.parent/'msvc'))
+if (tools/'VC').exists() and not os.environ.get('VCToolsInstallDir'):
     vc=max((tools/'VC/Tools/MSVC').iterdir())
     sdk=tools/'Windows Kits/10'
     v=max((sdk/'Include').iterdir()).name
@@ -21,7 +21,7 @@ if (src.parent/'msvc'/'VC').exists() and not os.environ.get('VCToolsInstallDir')
     os.environ['INCLUDE']=';'.join(map(str,[vc/'include',vc/'atlmfc/include']+[sdk/'Include'/v/n for n in ['ucrt','shared','um','winrt','cppwinrt']]))
     os.environ['LIB']=';'.join(map(str,[vc/'lib'/arch,sdk/'Lib'/v/'um'/arch,sdk/'Lib'/v/'ucrt'/arch]))
 elif os.environ.get('VSCMD_ARG_TGT_ARCH','').lower()!=arch:
-    sys.exit(f'Use a VS Developer Command Prompt targeting {arch} (vcvarsall.bat) or provide ../msvc.')
+    sys.exit(f'Use a VS Developer Command Prompt targeting {arch} (vcvarsall.bat) or set MOPDF_MSVC_ROOT.')
 def active(i):
     return not i.get('Condition') or ("Release|"+platform+"'") in i.get('Condition')
 def opts(i,key):

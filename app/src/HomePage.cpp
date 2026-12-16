@@ -92,9 +92,8 @@ struct AboutLayoutInfoEl {
 };
 
 static AboutLayoutInfoEl gAboutLayoutInfo[] = {
-    {"edition", "MoPDF Shanshui", nullptr},
     {"guide", "MoPDF-Guide.pdf", nullptr},
-    {"licenses", "GPLv3 / AGPLv3 - Licenses/MoPDF-NOTICES.txt", nullptr},
+    {"licenses", "GPLv3 / AGPLv3", nullptr},
 #if defined(PRE_RELEASE_VER)
     {"a note", "Pre-release version, for testing only!", nullptr},
 #endif
@@ -387,18 +386,19 @@ static int AboutLinkAt(HWND hwnd, int x, int y) {
 static void OpenAboutLink(HWND hwnd, int link) {
     if (link < 0 || !CanAccessDisk()) return;
     if (link == 2) {
-        const char* notices = GetPathInExeDirTemp("Licenses\\MoPDF-NOTICES.txt");
-        if (!file::Exists(notices)) {
-            // The portable executable can also be used without its folder.
-            auto dir = GetNotImportantDataDirTemp();
-            LoadedDataResource resource;
-            if (!dir || !LockDataResource(403, &resource)) return;
-            dir::CreateAll(dir);
-            notices = path::JoinTemp(dir, "MoPDF-NOTICES.txt");
-            ByteSlice bytes = {(u8*)resource.data, (size_t)resource.dataSize};
-            if (!file::WriteFile(notices, bytes)) return;
+        // Include the complete license texts even when only MoPDF.exe is distributed.
+        auto dir = GetNotImportantDataDirTemp();
+        if (!dir) return;
+        dir::CreateAll(dir);
+        const char* notices = path::JoinTemp(dir, "MoPDF-NOTICES.txt");
+        str::Str content;
+        for (int id : {403, 404, 405, 406, 407, 408}) {
+            LoadedDataResource resource{};
+            if (!LockDataResource(id, &resource)) return;
+            content.Append((const char*)resource.data, resource.dataSize);
+            content.Append("\r\n\r\n");
         }
-        LaunchFileShell(notices);
+        if (file::WriteFile(notices, content.AsByteSlice())) LaunchFileShell(notices);
         return;
     }
     HWND owner = GetWindow(hwnd, GW_OWNER);

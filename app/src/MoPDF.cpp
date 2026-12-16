@@ -5831,10 +5831,13 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             FindSelection(win, TextSearch::Direction::Backward);
             break;
 
-        // Reserved entries must also be inert when invoked directly.
         case CmdCheckUpdate:
+            StartAsyncUpdateCheck(win, UpdateCheck::UserInitiated);
+            break;
         case CmdHelpOpenManualOnWebsite:
         case CmdHelpVisitWebsite:
+            OpenProjectPage(win, LOWORD(wp) == CmdHelpOpenManualOnWebsite);
+            break;
         case CmdContributeTranslation:
             break;
 
@@ -5845,7 +5848,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             auto dir=GetNotImportantDataDirTemp();
             if(!dir) break;
             dir::CreateAll(dir);
-            auto guide=path::JoinTemp(dir,"MoPDF 阅读指南 · 山水.pdf");
+            auto guide=path::JoinTemp(dir,"MoPDF 阅读指南.pdf");
             if(!file::Exists(guide)) {
                 LoadedDataResource resource;
                 if(!LockDataResource(401,&resource))break;

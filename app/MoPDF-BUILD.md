@@ -8,15 +8,23 @@
 
 ## 编译
 
-本包已包含渲染引擎、依赖源码、图标、中文离线指南以及构建脚本。使用 Windows x64、x86 与 ARM64、Visual Studio 2022 C++ 桌面工具、Windows SDK 和 Python 3.10 或更新版本。此次构建使用 MSVC 14.44、SDK 10.0.26100.0 和 Python 3.13。编译器与 Windows SDK 需要单独安装。
+本包已包含渲染引擎、依赖源码、图标、中文离线指南以及构建脚本。使用 Windows x64 主机、Visual Studio 2022 C++ 桌面工具、Windows SDK 和 Python 3.10 或更新版本。此次构建使用 MSVC 14.44、SDK 10.0.26100.0 和 Python 3.13。编译器与 Windows SDK 需要单独安装。
 
-1. 安装 Visual Studio 2022 的 C++ 桌面工具和 Windows SDK。交叉编译 ARM64 时请同时安装 ARM64 生成工具。选择目标对应的 Native Tools Command Prompt，切换至源码根目录。
+1. 安装 Visual Studio 2022 的 C++ 桌面工具和 Windows SDK。交叉编译 ARM64 时请同时安装 ARM64 生成工具。选择目标对应的 Native Tools Command Prompt，进入仓库的 `app` 子目录。
 2. 执行 python -X utf8 build-mopdf.py --arch x64 --rebuild。构建 32 位或 ARM64 版本时，分别将 x64 改为 x86 或 arm64。x64 主机也可以使用 vcvarsall.bat x64_x86 或 vcvarsall.bat x64_arm64 配置交叉编译环境。
 3. 三种成品分别位于 out/mopdf、out/mopdf-x86、out/mopdf-arm64。日常增量编译可省略 --rebuild，改动引擎依赖、构建参数或生成文件时请全量编译。
 
 构建脚本读取 vs2022 下对应的 Release 配置，编译 C、C++、汇编和字体资源，再静态链接。应用入口为 src/MoPDFStartup.cpp，窗口与命令处理在 src/MoPDF.cpp。
 
-## 山水版 · 磨砂修订版
+## 打包
+
+在 `app` 目录分别构建 x64、x86 和 ARM64。也可将 `MOPDF_MSVC_ROOT` 指向包含 `VC/Tools/MSVC` 与 `Windows Kits/10` 的工具链目录。此版本使用 Inno Setup 7.1.1，安装时需保留简体、繁体中文语言文件。将 ISCC.exe 加入 PATH 后执行以下命令。
+
+    python -X utf8 packaging/release.py --out out/release
+
+也可以用 `--iscc` 传入 ISCC.exe 的完整路径。脚本读取 `src/Version.h` 的版本号，核对可执行文件架构并生成三个安装包、三个单文件便携压缩包和 SHA-256 清单。ARM64 包使用兼容 Windows on Arm 的 x86 安装引导程序，安装的阅读器为原生 ARM64。打包脚本只读取对应目录的 MoPDF.exe，不包含运行后的设置或历史记录。
+
+## 弹窗与动效
 
 - MoPopup.inl 的 GlassHost 是统一的弹层入口。菜单、下拉选择、工具提示、设置、语言、阅读选项、应用确认框、文档属性、关于及批注工具复用同一份模糊采样、缓存与动效实现。锚定菜单在触发位置以自身中心缩放，常规对话框在所属窗口居中。批注工具可保留用户移动后的位置。由 Windows 管理的文件与打印选择器、早期启动或错误回退仍沿用原生窗口。
 - MoPopup.inl 参考本地 Moect 的 dialog.tsx、globals.css。根据按钮尺寸计算初始轮廓，玻璃底图固定。文字和卡片从 91% 轻缩放并渐显。主体沿 480 ms 弹簧轨迹展开，约 47% 达峰，80% 落稳。关闭时内容先淡出，底板在 350 ms 内收回。中途取消沿当前姿态退场。菜单和提示采用短时轻回弹。
@@ -25,7 +33,7 @@
 - MoLanguage.inl 自绘语言列表和滚动条，按名称或代码过滤。MoGlass.inl 为选择框和小按钮提供统一的交互。默认缩放只读，可通过“自定义缩放”单独输入。MoStudio.inl 的 switchPill 按设备像素对轨道与滑钮进行边缘抗锯齿。顶栏保留窗口边缘的缩放命中区，图标和标签同处一行。
 - 调淡竹影松风、朱砂落照、桂子金秋、海棠春晓、紫藤暮雪五种配色的浅深版本。保留雨过天青、远山青黛及水墨云岚。
 
-## 山水版
+## 主题与外观
 
 - MoScheme.h 定义八套成对的原创主题。Theme.cpp 从这些颜色构造系统控件所需的主题数据，明暗切换保留当前色系。默认主题为紫藤暮雪 · 浅色。已保存的八套主题选择保持不变。原先的 Light 和 Dark 配置分别迁移为紫藤暮雪的浅色和深色。程序图标由 gfx/MoPDF-icon.ps1 生成，使用紫藤暮雪浅色版的渐变和折页色。
 - MoSettings.inl 绘制独立设置窗口。主页、工具栏、主菜单和 Ctrl + K 使用同一个设置入口。Ctrl + Tab 和 Ctrl + Shift + Tab 直接切换文档。命令 ID 保留旧名称以兼容快捷键配置。
@@ -49,8 +57,8 @@
 - src/MoHome.inl 和 src/MoLibrary.inl 负责原生 GDI+ 绘图、启动动效和文档记录列表。CanvasAboutUI.cpp 处理交互，Canvas.cpp 管理按需重绘。
 - Motion 的 cubicBezier 求解函数及 easeOut 控制点移植为 C++。浅色卡片描边、背景与弱填充采用 WPF UI 主题资源中的颜色值。未引入 Web 前端或 .NET 桌面运行库。
 - src/Theme.cpp、Toolbar.cpp、SvgIcons.cpp、Caption.cpp、wingui/TabsCtrl.cpp 和 wingui/TreeView.cpp 负责阅读界面。设置中的平滑滚动选项控制文档滚动。主页动画遵循 Windows 动画设置。
-- 修改窗口类、配置名、缓存目录、图标和版本资源。关闭上游更新检查与崩溃报告上传。检查更新、在线手册和访问网站暂时禁用。中文阅读指南和开源声明分别通过资源编号 401、403 内嵌。
-- gfx/MoPDF-icon.ps1 生成多尺寸图标。docs/make-mopdf-guide.py 可重新生成指南，需 ReportLab、pypdf 和 上述华为字体文件。重新生成素材并非编译的必要步骤。
+- 修改窗口类、配置名、缓存目录、图标和版本资源。关闭上游更新检查与崩溃报告上传。手动检查更新时，WinHTTP 异步查询本项目的 GitHub 最新正式版。在线手册及项目主页由默认浏览器打开。阅读指南、字体和许可证以资源 401 至 408 内嵌，可从“关于”查看。
+- gfx/MoPDF-icon.ps1 生成多尺寸图标。docs/make-mopdf-guide.py 可重新生成指南，需 ReportLab、pypdf 和上述华为字体文件。重新生成素材并非编译的必要步骤。
 - 保留原有的 PDF、电子书和图片阅读引擎。翻译表直接使用 MoPDF 字符串。旧版限制文件名、DDE 服务名、浏览器插件注册表键及环境变量集中在 src/LegacyInterop.h。新部署可使用 docs/mopdfrestrict.ini，同目录已有旧版策略文件时优先执行旧策略。
 
 ## 来源与许可

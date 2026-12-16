@@ -7,4 +7,5 @@ enum class UpdateCheck {
 };
 
 void StartAsyncUpdateCheck(MainWindow* win, UpdateCheck updateCheckType);
+void OpenProjectPage(MainWindow* win, bool manual);
 void UpdateSelfTo(const char* path);

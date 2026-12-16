@@ -73,6 +73,11 @@ IDR_TRANSLATIONS        RCDATA "..\\translations\\translations-good.txt"
 402                     RCDATA               "..\\gfx\\HarmonyOS_Sans_SC_Medium.ttf"
 401                     RCDATA               "..\\docs\\MoPDF-Guide.pdf"
 403                     RCDATA               "..\\MoPDF-NOTICES.txt"
+404                     RCDATA               "..\\COPYING"
+405                     RCDATA               "..\\mupdf\\COPYING"
+406                     RCDATA               "..\\COPYING.BSD"
+407                     RCDATA               "..\\AUTHORS"
+408                     RCDATA               "..\\docs\\TRANSLATORS"
 IDR_MANUAL_PAK          RCDATA               "..\\docs\\manual.dat"
 
 /////////////////////////////////////////////////////////////////////////////

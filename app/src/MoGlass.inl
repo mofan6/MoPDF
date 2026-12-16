@@ -66,7 +66,7 @@ struct DialogSkin {
         monogram(g,25,25,48);
         text(g,L"MoPDF",88,18,200,38,24,fg(),true,false,true);
         text(g,CURR_VERSION_STR L"    /    Windows " TEXT(MOPDF_ARCH_STR),89,52,220,22,12,dim,false,false,true);
-        text(g,cn?L"山水版   ·   文档阅读与批注":tw?L"山水版   ·   文件閱讀與註解":L"Shanshui Edition   ·   Read and annotate",25,87,336,24,14,fg(),true);
+        text(g,cn?L"文档阅读与批注":tw?L"文件閱讀與註解":L"Read and annotate",25,87,336,24,14,fg(),true);
         const auto& theme=colors();
         wchar_t themeLine[96];
         if(cn||tw)swprintf_s(themeLine,L"%s   ·   %s",theme.name,dark()?L"深色":tw?L"淺色":L"浅色");

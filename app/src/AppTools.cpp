@@ -27,7 +27,8 @@
 bool HasBeenInstalled() {
     // see GetDefaultInstallationDir() in Installer.cpp
     TempStr regPathUninst = str::JoinTemp("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\", kAppName);
-    TempStr installedPath = LoggedReadRegStr2Temp(regPathUninst, "InstallLocation");
+    TempStr installedPath = LoggedReadRegStr2Temp(str::JoinTemp(regPathUninst, "_is1"), "InstallLocation");
+    if (!installedPath) installedPath = LoggedReadRegStr2Temp(regPathUninst, "InstallLocation");
     if (!installedPath) {
         return false;
     }

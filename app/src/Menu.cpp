@@ -1320,9 +1320,9 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, int cmdId) {
     if (!HasPermission(Perm::CopySelection)) {
         remove |= cmdIdInList(removeIfNoCopyPerms);
     }
-    // Keep the planned MoPDF services visible, including in offline mode.
+    // The local guide and shortcuts stay available without network access.
     if (cmdId == CmdCheckUpdate || cmdId == CmdHelpOpenManualOnWebsite || cmdId == CmdHelpVisitWebsite) {
-        disable = true;
+        disable = !HasPermission(Perm::InternetAccess) || (cmdId != CmdCheckUpdate && !CanAccessDisk());
     }
 
     if (!ctx) {

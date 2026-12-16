@@ -355,8 +355,10 @@ static bool AllowCommand(const CommandPaletteBuildCtx& ctx, i32 cmdId) {
         return ctx.hasUnsavedAnnotations;
     }
 
-    if (cmdId == CmdCheckUpdate || cmdId == CmdHelpOpenManualOnWebsite || cmdId == CmdHelpVisitWebsite ||
-        cmdId == CmdContributeTranslation) {
+    if (cmdId == CmdContributeTranslation ||
+        (cmdId == CmdCheckUpdate && !HasPermission(Perm::InternetAccess)) ||
+        ((cmdId == CmdHelpOpenManualOnWebsite || cmdId == CmdHelpVisitWebsite) &&
+         (!HasPermission(Perm::InternetAccess) || !CanAccessDisk()))) {
         return false;
     }
 
