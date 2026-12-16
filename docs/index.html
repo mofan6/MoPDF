@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MoPDF · Windows 文档阅读器</title>
+<meta name="description" content="用 MoPDF 阅读 PDF、电子书与漫画。实机预览八套明暗配色，下载适合你的 Windows 版本。">
+<meta property="og:title" content="MoPDF · 把时间留给阅读">
+<meta property="og:image" content="https://raw.githubusercontent.com/mofan6/MoPDF/main/docs/images/cover.png">
+<meta property="og:description" content="Windows 桌面阅读器 · 八套明暗配色，目录、搜索与 PDF 批注。">
+<style>
+:root { color-scheme:light dark; --bg:#faf8fc; --ink:#30293b; --sub:#71687b; --accent:#715385; --paper:white; --line:#73647b28; --shade:#49345e0c }
+@media(prefers-color-scheme:dark) {
+  :root { --bg:#211e28; --ink:#f6eef9; --sub:#c2b6cc; --accent:#d8b7f1; --paper:#2d2936; --line:#d7bde635; --shade:#120e193b }
+}
+* { box-sizing:border-box }
+body { margin:auto; max-width:1120px; padding:0 32px; font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif; color:var(--ink); background:var(--bg) }
+a { text-underline-offset:4px; color:var(--accent); text-decoration:none }
+a:hover { text-decoration:underline }
+a:focus-visible { outline:3px solid var(--accent); outline-offset:5px }
+header,nav,footer,.download,section h2 { display:flex; align-items:center; justify-content:space-between; gap:20px }
+header { padding:24px 0 }
+nav { font-size:15px }
+strong { font-size:24px; letter-spacing:-.8px }
+nav a:not(.primary) { color:var(--ink) }
+.primary { padding:9px 21px; border-radius:12px; background:var(--accent); color:var(--paper); font-weight:600; white-space:nowrap }
+.primary:hover { text-decoration:none; box-shadow:0 5px 18px var(--line) }
+img { display:block; width:100%; height:auto; border-radius:22px }
+main>a { display:block; margin-bottom:26px; border-radius:22px; box-shadow:0 15px 50px var(--shade) }
+section { margin:44px auto 54px; scroll-margin:24px }
+h1,h2 { font-size:clamp(24px,3vw,32px); margin:0; line-height:1.4; letter-spacing:-.4px }
+p,footer { font-size:15px; color:var(--sub); margin:12px 0 21px }
+.download { gap:14px }
+article { flex:1; background:var(--paper); border:1px solid var(--line); border-radius:18px; padding:24px }
+h3 { margin:0; font-size:22px }
+article p { margin-top:2px; font-size:14px }
+article a { display:inline-block; font-size:15px; margin-right:16px }
+article a:last-child { margin:0 }
+section h2 a { font-size:16px; font-weight:500; letter-spacing:0 }
+footer { border-top:1px solid var(--line); padding:22px 0; flex-wrap:wrap }
+@media(max-width:840px){
+  body { padding:0 18px }
+  .download { flex-direction:column; align-items:stretch }
+  article { padding:17px 22px }
+  article p { margin-bottom:10px }
+  nav { gap:12px; font-size:14px }
+  nav .primary { padding:7px 13px }
+  strong { font-size:21px }
+  img,main>a { border-radius:14px }
+  section { margin:32px auto }
+  header { padding:17px 0 }
+}
+@media(max-width:430px){ nav a:nth-child(2) { display:none } }
+</style>
+</head>
+<body>
+<header><strong>MoPDF</strong><nav aria-label="项目导航">
+<a href="https://github.com/mofan6/MoPDF/blob/main/docs/guide.md">使用手册</a>
+<a href="https://github.com/mofan6/MoPDF">GitHub</a>
+<a class="primary" href="#download">下载 1.2.0</a>
+</nav></header>
+<main>
+<a href="images/home.png"><img src="images/cover.png" width="1600" height="840" alt="MoPDF 1.2.0 主界面实拍，紫藤暮雪浅色主题。点击查看原始截图。"></a>
+<section id="download">
+<h1>下载 MoPDF 1.2.0</h1>
+<p>在 Windows 上阅读 PDF、电子书和漫画。安装版会添加开始菜单快捷方式，便携版解压后即可运行。</p>
+<div class="download">
+<article>
+<h3>x64</h3>
+<p>大多数 Intel 和 AMD 电脑</p>
+<a class="primary" href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64-install.exe" aria-label="下载 x64 安装版">安装版 ↓</a>
+<a href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64.zip" aria-label="下载 x64 便携版">便携版 ZIP ↓</a>
+</article>
+<article>
+<h3>x86</h3>
+<p>运行 32 位 Windows 的设备</p>
+<a class="primary" href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-install.exe" aria-label="下载 x86 安装版">安装版 ↓</a>
+<a href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0.zip" aria-label="下载 x86 便携版">便携版 ZIP ↓</a>
+</article>
+<article>
+<h3>ARM64</h3>
+<p>搭载骁龙等 Arm 处理器的电脑</p>
+<a class="primary" href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64-install.exe" aria-label="下载 ARM64 安装版">安装版 ↓</a>
+<a href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64.zip" aria-label="下载 ARM64 便携版">便携版 ZIP ↓</a>
+</article>
+</div>
+<p>可在“设置 → 系统 → 系统信息”查看系统类型。此版本未做数字签名。<a href="SHA256SUMS.txt">核对 SHA-256</a></p>
+</section>
+<a href="images/reading.png"><img src="images/study.png" width="1600" height="840" loading="lazy" alt="阅读界面实拍。按 F12 显示目录，按 Ctrl + F 搜索正文。"></a>
+<a href="images/themes.png"><img src="images/color.png" width="1600" height="840" loading="lazy" alt="Ctrl + K 打开设置，八套配色各有浅色和深色版本。"></a>
+<section>
+<h2>夜间阅读 <a href="images/night.png">查看原图 ↗</a></h2>
+<p>点击太阳或月亮切换界面明暗。需要同时反转纸张颜色时，按 Shift + I。</p>
+<img src="images/night.png" width="1538" height="999" loading="lazy" alt="雨过天青深色模式主页">
+</section>
+</main>
+<footer><a href="https://github.com/mofan6/MoPDF">MoPDF · GitHub</a>
+<nav aria-label="项目资源"><a href="https://github.com/mofan6/MoPDF/releases">版本记录</a>
+<a href="https://github.com/mofan6/MoPDF/issues">反馈问题</a>
+<a href="https://github.com/mofan6/MoPDF/blob/main/app/MoPDF-NOTICES.txt">开源许可</a></nav></footer>
+</body>
+</html>
