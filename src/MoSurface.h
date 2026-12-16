@@ -1,0 +1,46 @@
+// Native reading surfaces, MoPDF 2026. GPLv3
+#pragma once
+#include "MoScheme.h"
+struct MainWindow;
+struct LabelWithCloseWnd;
+namespace Mo {
+constexpr const wchar_t* uiFace=L"HarmonyOS Sans SC Medium";
+// Stable pointers for retained tooltips and menu entries, also after a language change.
+const char* local(const char* key,const char* simplified,const char* english=nullptr);
+const wchar_t* ui(const char* key,const char* simplified,const char* english=nullptr);
+void registerFace();
+void captionMark(HDC,int,int,int);
+void settings(MainWindow*);
+void closeFrames();
+void handleRevealInput(UINT);
+double frameTime();
+bool animate(HWND,UINT_PTR);
+void stop(HWND,UINT_PTR);
+void mountDock(MainWindow*);
+void mountDocumentScroll(HWND);
+SCROLLINFO documentScrollInfo(MainWindow*, int axis);
+void paintDocumentScroll(MainWindow*, HDC);
+int scrollTrackPos(HWND, int axis, int nativePosition);
+void layoutDock(MainWindow*);
+void hoverHome(MainWindow*,int);
+void paintHomeHover(MainWindow*,HDC dc=nullptr);
+void mountOutline(LabelWithCloseWnd*,HWND);
+int popup(MainWindow*,HMENU,int,int,int kind=0,wchar_t accelerator=0);
+void prepareTheme(HWND frame);
+void propertyRow(HDC,HWND,const char*,const char*,RECT,RECT,bool);
+void reveal(MainWindow*, const char*,HWND origin=nullptr,int x=-1,int y=-1);
+void dress(HWND,bool modal=false,HWND owner=nullptr);
+void glassBackground(HWND,HDC);
+struct AboutLinks {
+    static constexpr int y=154,w=104,h=36;
+    static constexpr int x(int i){return 24+114*i;}
+    static int hit(float px,float py){
+        if(py>=y&&py<y+h)for(int i=0;i<3;++i)if(px>=x(i)&&px<x(i)+w)return i;
+        return -1;
+    }
+};
+void chooseZoom(HWND combo);
+void paletteRow(HWND,HDC,const RECT&,const wchar_t*,const wchar_t*,bool,bool,const RECT* matches=nullptr,int count=0);
+void toast(HWND);
+void paintToast(HWND,HDC,const WCHAR*,int,int,bool,bool);
+}
