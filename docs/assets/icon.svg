@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" aria-label="MoPDF">
+  <defs>
+    <linearGradient id="paper" x1="4" y1="0" x2="56" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#88729b"/><stop offset="1" stop-color="#5f4a70"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#paper)"/>
+  <path fill="white" d="M12 47V16H21L32 31L43 16H52V47H43V30L32 45L21 30V47Z"/>
+  <path fill="#dcd6e2" d="M21 30L32 31L43 16L32 45Z"/>
+</svg>
