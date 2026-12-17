@@ -56,6 +56,11 @@ int TextSearch::GetSearchHitStartPageNo() const {
 }
 
 void TextSearch::SetText(const WCHAR* text) {
+    // Leading and trailing spaces are part of the search options. Changing
+    // them must also invalidate the pages skipped for the previous query.
+    if (str::Eq(lastText, text)) return;
+    this->Clear();
+    this->lastText = str::Dup(text);
     // search text starting with a single space enables the 'Match word start'
     // and search text ending in a single space enables the 'Match word end' option
     // (that behavior already "kind of" exists without special treatment, but
@@ -67,13 +72,6 @@ void TextSearch::SetText(const WCHAR* text) {
         text++;
     }
 
-    // don't reset anything if the search text hasn't changed at all
-    if (str::Eq(this->lastText, text)) {
-        return;
-    }
-
-    this->Clear();
-    this->lastText = str::Dup(text);
     this->findText = str::Dup(text);
 
     // extract anchor string (the first word or the first symbol) for faster searching
@@ -118,26 +116,23 @@ void TextSearch::SetDirection(TextSearch::Direction direction) {
         return;
     }
     forward = fwd;
-    if (findText) {
-        int n = (int)str::Len(findText);
-        if (fwd) {
-            findIndex += n;
-        } else {
-            findIndex -= n;
-        }
+    if (pageText && findPage >= 1 && findPage <= nPages) {
+        // Match length and query length can differ after normalizing spaces
+        // or crossing a page. Resume at the actual boundary of the last hit.
+        findPage = forward ? endPage : startPage;
+        findIndex = forward ? endGlyph : startGlyph;
+        pageText = textCache->GetTextForPage(findPage);
     }
 }
 
 void TextSearch::SetLastResult(TextSelection* sel) {
-    CopySelection(sel);
-
-    AutoFreeWStr selection(ExtractText(" "));
+    AutoFreeWStr selection(sel->ExtractText(" "));
     str::NormalizeWSInPlace(selection);
     SetText(selection);
-
-    searchHitStartAt = findPage = std::min(startPage, endPage);
-    findPage = std::max(startPage, endPage);
-    findIndex = (findPage == endPage ? endGlyph : startGlyph);
+    sel->GetGlyphRange(&startPage, &startGlyph, &endPage, &endGlyph);
+    searchHitStartAt = startPage;
+    findPage = endPage;
+    findIndex = endGlyph;
     pageText = textCache->GetTextForPage(findPage);
     forward = true;
 }
@@ -180,7 +175,7 @@ TextSearch::PageAndOffset TextSearch::MatchEnd(const WCHAR* start) const {
     }
 
     while (*match) {
-        if (!*end) {
+        if (!*end && currentPage >= nPages) {
             return notFound;
         }
         /* Going from page n to page n+1 is a space, too.*/
@@ -221,6 +216,7 @@ TextSearch::PageAndOffset TextSearch::MatchEnd(const WCHAR* start) const {
             // ... or because we were looking at whitespace in the pattern and we were at a page break
             // -> skip to next page
             ++currentPage;
+            if (WasCanceled(progressCb)) return notFound;
             end = currentPageText = textCache->GetTextForPage(currentPage);
         }
         // treat "??" and "? ?" differently, since '?' could have been a word
@@ -233,6 +229,7 @@ TextSearch::PageAndOffset TextSearch::MatchEnd(const WCHAR* start) const {
             while ((!*end) && (currentPage < nPages)) {
                 // treat page break as whitespace, too
                 ++currentPage;
+                if (WasCanceled(progressCb)) return notFound;
                 end = currentPageText = textCache->GetTextForPage(currentPage);
                 SkipWhitespace(end);
             }
@@ -255,20 +252,15 @@ static const WCHAR* GetNextIndex(const WCHAR* base, int offset, bool forward) {
 }
 
 bool TextSearch::FindTextInPage(int pageNo, TextSearch::PageAndOffset* finalGlyph) {
-    if (str::IsEmpty(findText)) {
-        return false;
-    }
-    if (!pageNo) {
-        pageNo = findPage;
-    }
-    // According to my analysis of 69912675c766b6325f38036913dcf0505a00be36, when we
-    // get here with pageNo != 0 the findText has already been set so I didn't add
-    // a findText = textCache->GetData(findPage) here.
+    if (!pageText || str::IsEmpty(findText)) return false;
+    if (!pageNo) pageNo = findPage;
     findPage = pageNo;
 
-    const WCHAR* found;
-    PageAndOffset fg;
-    do {
+    int attempts = 0;
+    for (;;) {
+        if ((attempts++ & 255) == 0 && WasCanceled(progressCb)) return false;
+        if (!forward && findIndex <= 0) return false;
+        const WCHAR* found;
         if (!anchor) {
             found = GetNextIndex(pageText, findIndex, forward);
         } else if (forward) {
@@ -285,24 +277,19 @@ bool TextSearch::FindTextInPage(int pageNo, TextSearch::PageAndOffset* finalGlyp
             return false;
         }
         findIndex = (int)(found - pageText) + (forward ? 1 : 0);
-        fg = MatchEnd(found);
-    } while (fg.page <= 0);
-
-    int offset = (int)(found - pageText);
-    searchHitStartAt = pageNo;
-    StartAt(pageNo, offset);
-    SelectUpTo(fg.page, fg.offset);
-    findIndex = forward ? fg.offset : offset;
-
-    // try again if the found text is completely outside the page's mediabox
-    if (result.len == 0) {
-        return FindTextInPage(pageNo, finalGlyph);
+        auto fg = MatchEnd(found);
+        if (fg.page <= 0) continue;
+        int offset = (int)(found - pageText);
+        StartAt(pageNo, offset);
+        SelectUpTo(fg.page, fg.offset);
+        // Off-page text is common in scanned PDFs. Advance iteratively so
+        // many invisible matches cannot exhaust the stack.
+        if (!result.len) continue;
+        searchHitStartAt = pageNo;
+        findIndex = forward ? fg.offset : offset;
+        if (finalGlyph) *finalGlyph = fg;
+        return true;
     }
-
-    if (finalGlyph) {
-        *finalGlyph = fg;
-    }
-    return true;
 }
 
 bool TextSearch::FindStartingAtPage(int pageNo) {
@@ -337,7 +324,7 @@ bool TextSearch::FindStartingAtPage(int pageNo) {
                 }
                 return true;
             }
-            pagesToSkip[pageNo - 1] = true;
+            if (!WasCanceled(progressCb)) pagesToSkip[pageNo - 1] = true;
         }
 
         pageNo += next;

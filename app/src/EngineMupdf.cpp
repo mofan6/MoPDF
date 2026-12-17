@@ -1708,6 +1708,8 @@ fz_context* EngineMupdf::Ctx() const {
 
 EngineMupdf::~EngineMupdf() {
     EnterCriticalSection(&pagesAccess);
+    ClearAnnotationHistory(this);
+    DeleteVecMembers(annotationWrappers);
 
     ReleaseAllPerThreadContexts(this);
     auto ctx = _ctx;
@@ -2988,9 +2990,9 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
 
     fz_cookie* fzcookie = nullptr;
     FitzAbortCookie* cookie = nullptr;
-    if (args.cookie_out) {
+    if (args.cancellation) {
         cookie = new FitzAbortCookie();
-        *args.cookie_out = cookie;
+        args.cancellation->Publish(cookie);
         fzcookie = (fz_cookie*)cookie->GetData();
     }
 
@@ -3560,25 +3562,28 @@ TempStr EngineMupdf::GetPropertyTemp(const char* name) {
     return res;
 };
 
-ByteSlice EngineMupdf::GetFileData() {
-    auto ctx = Ctx();
-
-    if (!pdfdoc) {
-        return {};
-    }
-
+// The stream is the document we opened. The path may already contain a
+// different file, so it must never be a fallback for conflict detection.
+static ByteSlice ReadOpenPdf(EngineMupdf* e) {
+    auto ctx = e->Ctx();
+    ScopedCritSec scope(e->ctxAccess);
+    if (!e->pdfdoc || !e->pdfdoc->file) return {};
     ByteSlice res;
-    ScopedCritSec scope(ctxAccess);
-
     fz_var(res);
     fz_try(ctx) {
-        res = FzExtractStreamData(ctx, pdfdoc->file);
+        res = FzExtractStreamData(ctx, e->pdfdoc->file);
     }
     fz_catch(ctx) {
         fz_report_error(ctx);
         res = {};
     }
 
+    return res;
+}
+
+ByteSlice EngineMupdf::GetFileData() {
+    if (!pdfdoc) return {};
+    auto res = ReadOpenPdf(this);
     if (!res.empty()) {
         return res;
     }
@@ -3605,31 +3610,26 @@ bool EngineMupdf::SaveFileAs(const char* dstPath) {
     return ok;
 }
 
-const pdf_write_options pdf_default_write_options2 = {
-    0,  /* do_incremental */
-    0,  /* do_pretty */
-    0,  /* do_ascii */
-    0,  /* do_compress */
-    0,  /* do_compress_images */
-    0,  /* do_compress_fonts */
-    0,  /* do_decompress */
-    0,  /* do_garbage */
-    0,  /* do_linear */
-    0,  /* do_clean */
-    0,  /* do_sanitize */
-    0,  /* do_appearance */
-    0,  /* do_encrypt */
-    0,  /* dont_regenerate_id */
-    ~0, /* permissions */
-    "", /* opwd_utf8[128] */
-    "", /* upwd_utf8[128] */
-};
+// Only loaded-in-memory files have independent bytes to compare after
+// an external change. Never read a large streamed PDF back into memory here.
+bool EngineMupdfMatchesFile(EngineBase* engine) {
+    auto e = AsEngineMupdf(engine);
+    const char* path = engine->FilePath();
+    i64 size = file::GetSize(path);
+    if (!e->pdfdoc || size <= 0 || size >= kMaxMemoryFileSize || size != e->pdfdoc->file_size) return false;
+    ByteSlice original = ReadOpenPdf(e);
+    if (original.empty()) return false;
+    ByteSlice disk = file::ReadFile(path);
+    bool same = original.Size() == size && disk.Size() == size && memcmp(original.data(), disk.data(), (size_t)size) == 0;
+    original.Free();
+    disk.Free();
+    return same;
+}
 
 // re-save current pdf document using mupdf (as opposed to just saving the data)
 // this is used after the PDF was modified by the user (e.g. by adding / changing
 // annotations).
 // if filePath is not given, we save under the same name
-// TODO: if the file is locked, this might fail.
 bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErrorCb& showErrorFunc) {
     ReportIf(!engine);
     if (!engine) {
@@ -3644,17 +3644,12 @@ bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErro
     }
 
     auto timeStart = TimeGet();
-    const char* currPath = engine->FilePath();
-    if (str::IsEmpty(path)) {
-        path = currPath;
-    }
+    const bool saveCopy = !str::IsEmpty(path);
+    if (!saveCopy) path = engine->FilePath();
     auto ctx = epdf->Ctx();
     ScopedCritSec scope(epdf->ctxAccess);
 
-    pdf_write_options save_opts{};
-    save_opts = pdf_default_write_options2;
-    // TODO: if saving to a new file, don't do incremental and linearlize?
-    // save_opts.do_linear = 1;
+    pdf_write_options save_opts = pdf_default_write_options;
     save_opts.do_incremental = pdf_can_be_saved_incrementally(ctx, epdf->pdfdoc);
     save_opts.do_compress = 1;
     save_opts.do_compress_images = 1;
@@ -3663,13 +3658,30 @@ bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErro
         save_opts.do_garbage = 1;
     }
 
+    // A full rewrite truncates its output. Keep the original (or an
+    // existing Save As destination) intact until the entire PDF is closed.
+    // Ordinary incremental saves retain the fast path for large documents.
+    const bool stage = saveCopy || !save_opts.do_incremental;
+    AutoFreeWStr target = strconv::Utf8ToWStr(path);
+    WCHAR temp[MAX_PATH]{};
+    bool replace = stage && file::Exists(path);
+    if (stage && !GetTempFileNameW(path::GetDirTemp(target), L"MoP", 0, temp)) {
+        if (showErrorFunc.IsValid()) showErrorFunc.Call(GetLastErrorStrTemp());
+        return false;
+    }
+    auto output = stage ? ToUtf8Temp(temp) : path;
     bool ok = false;
     fz_var(ok);
     fz_try(ctx) {
-        pdf_save_document(ctx, epdf->pdfdoc, path, &save_opts);
+        // Writing a copy must not advance the open document's xref chain.
+        // Even an in-place save can leave this model open if another tab
+        // cancels closing. A retry must point back to the original stream.
+        if (save_opts.do_incremental && !pdf_has_unsaved_sigs(ctx, epdf->pdfdoc)) {
+            pdf_save_snapshot(ctx, epdf->pdfdoc, output);
+        } else {
+            pdf_save_document(ctx, epdf->pdfdoc, output, &save_opts);
+        }
         ok = true;
-        auto dur = TimeSinceInMs(timeStart);
-        logf("Saved annotations to '%s' in  %.2f ms, incremental: %d\n", path, dur, save_opts.do_incremental);
     }
     fz_catch(ctx) {
         fz_report_error(ctx);
@@ -3680,12 +3692,23 @@ bool EngineMupdfSaveUpdated(EngineBase* engine, const char* path, const ShowErro
         }
     }
 
-    // TOOD: what if not ok?
-    // note: this should be short-lived as we should re-load the file
-    if (ok) {
+    if (stage && ok) {
+        ok = replace ? ReplaceFileW(target, temp, nullptr, 0, nullptr, nullptr) != FALSE
+                     : MoveFileExW(temp, target, MOVEFILE_WRITE_THROUGH) != FALSE;
+        if (!ok && showErrorFunc.IsValid()) showErrorFunc.Call(GetLastErrorStrTemp());
+    }
+    if (!ok) {
+        if (stage) DeleteFileW(temp);
+        return false;
+    }
+    logf("Saved annotations to '%s' in %.2f ms, incremental: %d\n", path, TimeSinceInMs(timeStart), save_opts.do_incremental);
+    // A copy does not change the original. Another tab may still cancel
+    // a multi-tab close, or opening the new document may fail.
+    if (!saveCopy) {
+        ClearAnnotationHistory(epdf);
         epdf->modifiedAnnotations = false;
     }
-    return ok;
+    return true;
 }
 
 bool EngineMupdf::HasClipOptimizations(int pageNo) {
@@ -3827,13 +3850,8 @@ EngineBase* CreateEngineMupdfFromStream(IStream* stream, const char* nameHint, P
 }
 
 EngineBase* CreateEngineMupdfFromData(const ByteSlice& data, const char* nameHint, PasswordUI* pwdUI) {
-    EngineMupdf* engine = new EngineMupdf();
-    IStream* stream = CreateStreamFromData(data);
-    if (!engine->Load(stream, nameHint, pwdUI)) {
-        SafeEngineRelease(&engine);
-        return nullptr;
-    }
-    return engine;
+    ScopedComPtr<IStream> stream(CreateStreamFromData(data));
+    return stream ? CreateEngineMupdfFromStream(stream, nameHint, pwdUI) : nullptr;
 }
 
 // it's fast because we only collect pointers from FzPageInfo
@@ -3970,13 +3988,16 @@ NO_INLINE void ValidateAnnotationsInSync(EngineMupdf* e, FzPageInfo* pageInfo) {
 
 // in a function so that we can set a breakpoint or add logging
 // to easily trace all places that modify annotations
-NO_INLINE void MarkNotificationAsModified(EngineMupdf* e, Annotation* annot, AnnotationChange change) {
+NO_INLINE void MarkNotificationAsModified(EngineMupdf* e, Annotation* annot, AnnotationChange change, int index) {
+    ++e->annotationRevision;
     e->modifiedAnnotations = true;
     if (!e->pdfdoc) {
         return;
     }
     int pageNo = annot->pageNo;
     ReportIf(pageNo < 1 || pageNo > e->pageCount);
+    if (e->changedMarkPages.empty() || e->changedMarkPages.Last() != pageNo)
+        e->changedMarkPages.Append(pageNo);
     int pageIdx = pageNo - 1;
 
     // EngineMupdf is the ultimate source of truth for Annotation* list
@@ -4000,7 +4021,8 @@ NO_INLINE void MarkNotificationAsModified(EngineMupdf* e, Annotation* annot, Ann
         int sizeBefore = pageInfo->annotations.Size();
         int pos = pageInfo->annotations.Find(annot);
         ReportIf(pos >= 0); // shouldn't exist
-        pageInfo->annotations.Append(annot);
+        if (index >= 0 && index < sizeBefore) pageInfo->annotations.InsertAt(index, annot);
+        else pageInfo->annotations.Append(annot);
         int sizeNow = pageInfo->annotations.Size();
         ReportIf(sizeBefore != sizeNow - 1);
         ValidateAnnotationsInSync(e, pageInfo);
@@ -4008,6 +4030,7 @@ NO_INLINE void MarkNotificationAsModified(EngineMupdf* e, Annotation* annot, Ann
         ReportIf(change != AnnotationChange::Modify);
     }
     auto ctx = e->Ctx();
+    ScopedCritSec guard(e->ctxAccess);
     RebuildCommentsFromAnnotations(ctx, pageInfo);
     pageInfo->elementsNeedRebuilding = true;
 }
@@ -4043,5 +4066,6 @@ Annotation* MakeAnnotationWrapper(EngineMupdf* engine, pdf_annot* annot, int pag
     res->pdfannot = annot;
     res->bounds = ToRectF(bounds);
     res->type = typ;
+    engine->annotationWrappers.Append(res);
     return res;
 }

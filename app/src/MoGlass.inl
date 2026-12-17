@@ -33,10 +33,23 @@ void paletteRow(HWND h,HDC dc,const RECT& rc,const wchar_t* label,const wchar_t*
 }
 // Preserve native editing, selection, composition and the insertion point.
 static LRESULT CALLBACK fieldProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR palette){
+    bool note=GetDlgCtrlID(h)==annContents;
+    bool search=GetDlgCtrlID(h)==annSearch;
+    if(m==WM_CONTEXTMENU&&editMenu(h,l))return 0;
     if(m==WM_NCDESTROY)RemoveWindowSubclass(h,fieldProc,id);
-    if(!palette){
+    if(!palette&&!note){
         if(m==WM_NCPAINT)return 0;
         if(m==WM_PRINT)l&=~PRF_NONCLIENT;
+    }
+    // Draw the empty field and its hint in the same paint. Drawing the hint
+    // through GetDC after the edit's EndPaint exposes a blank frame first.
+    if((note||search)&&GetFocus()!=h&&(m==WM_PAINT||m==WM_PRINTCLIENT||m==WM_ERASEBKGND)&&!GetWindowTextLengthW(h)){
+        if(m==WM_ERASEBKGND)return TRUE;
+        return render(h,m,w,[&](G& g,float W,float H,float){
+            g.Clear(tile());
+            if(search)text(g,ui("Find","搜索标注","Search notes"),1,0,W-2,H,12.5f,low(192));
+            else text(g,ui("Add a note","写下你的想法","Add a note"),2,0,W-4,20,13,low(190));
+        });
     }
     auto result=DefSubclassProc(h,m,w,l);
     if(palette&&(m==WM_PAINT||m==WM_PRINTCLIENT)&&!GetWindowTextLengthW(h)){
@@ -48,14 +61,64 @@ static LRESULT CALLBACK fieldProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DW
         }
         if(m==WM_PAINT&&dc)ReleaseDC(h,dc);
     }
-    if(palette&&(m==WM_SETTEXT||m==WM_SETFOCUS||m==WM_KILLFOCUS||
+    if((palette||note||search)&&(m==WM_SETTEXT||m==WM_SETFOCUS||m==WM_KILLFOCUS||
        m==WM_CLEAR||m==WM_CHAR||m==WM_CUT||m==WM_PASTE||m==WM_KEYUP||m==WM_IME_ENDCOMPOSITION))
         InvalidateRect(h,nullptr,FALSE);
     return result;
 }
+struct PropertyScroll {
+    ScrollInk rail;
+    int top=0,bottom=0,total=0,offset=0;
+    float drag=-1;
+    int page() const {return bottom-top;}
+    ScrollSpan span(HWND h) const {return ScrollSpan((float)page(),page(),total,offset,scale(h));}
+    bool handle(HWND h,UINT m,WPARAM w,LPARAM l){
+        if(total<=page()||page()<=0)return false;
+        int next=offset;
+        switch(m){
+            case WM_MOUSEWHEEL:next-=MulDiv(GET_WHEEL_DELTA_WPARAM(w),DpiScale(h,74),WHEEL_DELTA);break;
+            case WM_KEYDOWN:
+                switch(w){
+                    case VK_UP:next-=DpiScale(h,28);break;
+                    case VK_DOWN:next+=DpiScale(h,28);break;
+                    case VK_PRIOR:next-=page();break;
+                    case VK_NEXT:next+=page();break;
+                    case VK_HOME:next=0;break;
+                    case VK_END:next=total;break;
+                    default:return false;
+                }
+                break;
+            case WM_CAPTURECHANGED:case WM_MOUSELEAVE:case WM_MOUSEMOVE:
+            case WM_LBUTTONDOWN:case WM_LBUTTONUP:{
+                float pos=(float)(GET_Y_LPARAM(l)-top);
+                bool over=m!=WM_MOUSELEAVE&&m!=WM_CAPTURECHANGED&&pos>=0&&pos<page()&&
+                          GET_X_LPARAM(l)>=ClientRect(h).dx-DpiScale(h,18);
+                if(m==WM_MOUSEMOVE)leave(h);
+                if(m==WM_LBUTTONDOWN&&over){drag=span(h).grip(pos);SetCapture(h);}
+                if(m==WM_CAPTURECHANGED)drag=-1;
+                if(drag>=0&&m!=WM_MOUSELEAVE)next=px((float)(span(h).fraction(pos,drag)*(total-page())));
+                if(m==WM_LBUTTONUP&&drag>=0){drag=-1;ReleaseCapture();}
+                if(rail.aim(over,drag>=0)){
+                    if(rail.running())animate(h,scrollPulse);
+                    InvalidateRect(h,nullptr,FALSE);
+                }
+                if(next==offset)return false;
+                break;
+            }
+            case WM_TIMER:
+                if(w!=scrollPulse)return false;
+                if(!rail.running())stop(h,scrollPulse);
+                InvalidateRect(h,nullptr,FALSE);return true;
+            default:return false;
+        }
+        next=std::clamp(next,0,total-page());
+        if(next!=offset){offset=next;InvalidateRect(h,nullptr,FALSE);}
+        return true;
+    }
+};
 struct DialogSkin {
     HWND h=nullptr;bool modal=false,custom=false,hover=false,palette=false,language=false;
-    bool tool=false,about=false;
+    bool tool=false,about=false,largeText=false;
     int hotLink=-1;
     HoverTrack links;
     Spring closingTint{0,0,0,115};
@@ -85,22 +148,34 @@ struct DialogSkin {
         text(g,L"HarmonyOS Sans SC    ·    GPLv3  /  AGPLv3",25,203,338,24,12,dim,false,false,true);
     }
     std::unique_ptr<Languages> languages;
+    std::unique_ptr<AnnotationForm> annotations;
+    std::unique_ptr<PropertyScroll> properties;
+    int glyph=0;
     HFONT font=nullptr;
     ~DialogSkin(){if(font)DeleteObject(font);}
     // All child controls share a single rendering of the stationary form.
     Surface underlay;
     int cachedScheme=-1;
     HWND cachedFocus=nullptr;
+    GlassHost* cachedHost=nullptr;
+    Depth* cachedDepth=nullptr;
     bool cachedHover=false;
-    void background(G& g,Rect r,float s){
+    bool prepareBackground(float s){
         Rect cr=ClientRect(h);
         HWND focus=GetFocus();
+        auto host=hostFor(h);
+        auto depth=host?depthOf(host->parent):nullptr;
         if(!underlay.dc||underlay.w!=cr.dx||underlay.h!=cr.dy||cachedScheme!=schemeIndex()||
-           cachedFocus!=focus||cachedHover!=hover){
-            if(!underlay.init(cr.dx,cr.dy))return;
+           cachedFocus!=focus||cachedHover!=hover||cachedHost!=host||cachedDepth!=depth){
+            if(!underlay.init(cr.dx,cr.dy))return false;
+            cachedHost=host;cachedDepth=depth;
             cachedScheme=schemeIndex();cachedFocus=focus;cachedHover=hover;
             G bg(underlay.dc);prep(bg,s);draw(bg,cr.dx/s,cr.dy/s,s);
         }
+        return true;
+    }
+    void background(G& g,Rect r,float s){
+        if(!prepareBackground(s))return;
         auto st=g.Save();g.ResetTransform();
         HDC dest=g.GetHDC();
         BitBlt(dest,0,0,r.dx,r.dy,underlay.dc,r.x,r.y,SRCCOPY);
@@ -115,15 +190,19 @@ struct DialogSkin {
         }
         if(custom||tool){
             wchar_t buf[512]{};GetWindowTextW(h,buf,512);
-            if(!about){
-                if(language)symbol(g,0xe774,31,28,19,violet());
+            if(!about&&!annotations){
+                if(glyph){
+                    box(g,16,13,30,30,10,active());
+                    symbol(g,glyph,31,28,16,violet());
+                }
                 else monogram(g,18,16,25);
-                text(g,language?ui("Languages","界面语言","Language"):buf,54,0,W-104,56,language?17:15,fg(),true);
+                text(g,language?ui("Languages","界面语言","Language"):buf,54,0,W-104,56,(language||largeText)?17.f:15.f,fg(),true);
             }
             float t=closingTint.val();
             box(g,W-44,14,28,28,9,violet(px(30*t)));
             symbol(g,0xe711,W-30,28,12,ink(blend(colors().low,colors().accent,px(255*t))));
             if(about){drawAbout(g);return;}
+            if(annotations){annotations->decor(g,W,H,s);return;}
             stroke(g,18,54,W-18,54,rule());
         }
         if(languages){languages->decor(g,W,H,s);return;}
@@ -146,20 +225,44 @@ struct DialogSkin {
 struct SmallControl {
     DialogSkin* skin=nullptr;
     Spring hover{0,0,0,135},check,press{0,0,0,95};
-    bool button=false,combo=false,group=false,toggle=false;
+    bool button=false,combo=false,group=false,toggle=false,slider=false;
     void draw(HWND h,G& g,float W,float H,float s){
         HWND parent=GetParent(h);Rect r=MapRectToWindow(WindowRect(h),HWND_DESKTOP,parent);
         skin->background(g,r,s);
         if(group)return;
         bool enabled=IsWindowEnabled(h),focus=GetFocus()==h;
         float t=enabled?hover.val():0;
-        wchar_t buf[1024]{};GetWindowTextW(h,buf,1024);auto title=cleanLabel(buf);
+        wchar_t buf[1024]{};GetWindowTextW(h,buf,1024);
+        int id=GetDlgCtrlID(h);
+        bool message=id==IDC_MO_MESSAGE;
+        auto title=message?std::wstring(buf):cleanLabel(buf);
+        if(slider){
+            // TBM_SETPOS without a native repaint can leave GETTHUMBRECT
+            // at the previous annotation. The logical value is already current.
+            int lo=(int)SendMessageW(h,TBM_GETRANGEMIN,0,0);
+            int hi=(int)SendMessageW(h,TBM_GETRANGEMAX,0,0);
+            int pos=(int)SendMessageW(h,TBM_GETPOS,0,0);
+            float fraction=hi>lo?std::clamp(float(pos-lo)/(hi-lo),0.f,1.f):0.f;
+            float mid=H*.5f,edge=std::min(8.f,W*.5f);
+            float x=edge+(W-2*edge)*fraction;
+            float radius=6.5f+t+(GetCapture()==h?1.f:0.f);
+            box(g,edge,mid-2,W-2*edge,4,2,fg(37));
+            if(x>edge)box(g,edge,mid-2,x-edge,4,2,violet());
+            if(focus||t>0)box(g,x-10,mid-10,20,20,10,violet(focus?38:px(32*t)));
+            box(g,x-radius,mid-radius,2*radius,2*radius,radius,violet());
+            box(g,x-3.5f,mid-3.5f,7,7,3.5f,tile());
+            return;
+        }
         if(combo){
             box(g,.7f,.7f,W-1.4f,H-1.4f,7,ink(blend(colors().tile,colors().active,px(85*t))),
                 focus?violet(175):ink(blend(colors().fg,colors().accent,px(255*t)),rule().GetA()+px(85*t)));
-            if((GetWindowLongW(h,GWL_STYLE)&3)==CBS_DROPDOWNLIST)
-                text(g,title.c_str(),9,0,W-32,H,12,enabled?fg():low());
-            symbol(g,0xe70d,W-14,H/2+1.7f*t,11,violet());return;
+            if((GetWindowLongW(h,GWL_STYLE)&3)==CBS_DROPDOWNLIST){
+                bool color=annotationColor(id);
+                if(color)colorSwatch(g,h,(int)SendMessageW(h,CB_GETCURSEL,0,0),18,H/2);
+                float x=color?33.f:10.f;
+                text(g,skin->annotations?annotationOption(title.c_str()):title.c_str(),x,0,W-24-x,H,12.5f,enabled?fg():low());
+            }
+            symbol(g,0xe70d,W-14,H/2,11,violet());return;
         }
         if(toggle){
             bool checked=SendMessageW(h,BM_GETCHECK,0,0)==BST_CHECKED;
@@ -169,13 +272,30 @@ struct SmallControl {
             text(g,title.c_str(),48,0,W-49,H,12.5f,enabled?(focus?violet():ink(blend(colors().fg,colors().accent,px(t*8)*255/8))):low(142));return;
         }
         if(button){
-            bool primary=GetDlgCtrlID(h)==IDOK;
+            bool primary=id==IDOK||id==annSave||id==annDone;
+            bool danger=id==annDelete||id==IDC_MO_DISCARD;
             float pad=1.1f+1.5f*press.val();
             C fill=primary?ink(blend(colors().button,0xffffff,px(20*t))):
                 ink(blend(colors().tile,colors().active,px(255*t)));
-            if(!enabled)fill=ink(colors().low,61);
+            auto red=dark()?0xffa197:0xb33e40;
+            if(danger)fill=ink(red,18+px(22*t));
+            if(!enabled)fill=ink(colors().low,35);
             box(g,pad,pad,W-2*pad,H-2*pad,10,fill,focus?violet(210):primary?ink(0,0):rule());
-            text(g,title.c_str(),3,0,W-6,H,12.5f,!enabled?low(142):primary?ink(0xffffff):fg(),true,true);
+            C c=!enabled?low(182):danger?ink(red):primary?ink(0xffffff):fg();
+            if(id==annUndo||id==annRedo){
+                symbol(g,id==annUndo?0xe7a7:0xe7a6,W>60?19:W/2,H/2,14,c);
+                if(W>60)text(g,title.c_str(),30,0,W-34,H,12.5f,c,true,true);
+                return;
+            }
+            float size=skin->largeText?14.f:skin->annotations&&id!=annDelete?13.5f:12.5f;
+            text(g,title.c_str(),3,0,W-6,H,size,c,true,true);
+            return;
+        }
+        if(skin->annotations){
+            bool meta=id>=annRect&&id<=annDate;
+            bool heading=id==annContentsLabel;
+            text(g,annotationLabel(title).c_str(),0,0,W,H,meta?11.5f:heading?13.f:12.5f,
+                 heading?fg():low(),heading);
             return;
         }
         if(skin->palette){
@@ -184,19 +304,16 @@ struct SmallControl {
             text(g,title.c_str(),0,0,W,H,footer?11.5f:12.f,footer?low():violet(),!footer,!footer);
             return;
         }
-        if(GetDlgCtrlID(h)==IDC_MO_MESSAGE){
-            title=buf;
+        if(message&&GetDlgItem(parent,IDC_MO_SAVE_AS)){
             size_t pos=title.find(L'\n');
-            if(pos!=title.npos&&GetDlgItem(parent,IDC_MO_SAVE_AS)){
+            if(pos!=title.npos){
                 text(g,title.substr(0,pos).c_str(),1,0,W-2,H*.49f,13,low());
                 text(g,title.substr(pos+1).c_str(),1,H*.49f,W-2,H*.51f,15,fg());
                 return;
             }
         }
-        if(H>30&&(title.size()>W/13||title.find(L'\n')!=std::wstring::npos)){
-            gp::Font font(uiFace,12,gp::FontStyleRegular,gp::UnitPixel,uiPrivate);
-            gp::SolidBrush b(fg());g.DrawString(title.c_str(),-1,&font,gp::RectF(0,0,W,H),nullptr,&b);
-        }else text(g,title.c_str(),0,0,W,H,12.5f,fg(223));
+        float size=message?(skin->largeText?15.f:13.f):12.5f;
+        textBlock(g,title.c_str(),0,0,W,H,size,message?fg():fg(223),(message||H>30)?TextWrap:0);
     }
 };
 static LRESULT CALLBACK controlProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR p){
@@ -225,7 +342,7 @@ static LRESULT CALLBACK controlProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,
     if(m==WM_MOUSEMOVE||m==WM_MOUSELEAVE){
         if(m==WM_MOUSEMOVE)leave(h);
         float t=m==WM_MOUSEMOVE?1.f:0.f;
-        if((a->button||a->combo)&&a->hover.to!=t){
+        if((a->button||a->combo||a->slider)&&a->hover.to!=t){
             a->hover.move(t);
             if(a->hover.running())Mo::animate(h,pulse);
             InvalidateRect(h,nullptr,FALSE);
@@ -240,8 +357,13 @@ static LRESULT CALLBACK controlProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,
         if(a->press.running())Mo::animate(h,pulse);
     }
     if(m==WM_NCDESTROY){RemoveWindowSubclass(h,controlProc,id);delete a;return DefSubclassProc(h,m,w,l);}
+    bool updateSlider=a->slider&&(m==TBM_SETPOS||m==TBM_SETRANGE||m==WM_KEYDOWN||m==WM_MOUSEWHEEL||
+                                 (m==WM_MOUSEMOVE&&GetCapture()==h)||m==WM_CAPTURECHANGED);
+    // The themed slider is invalidated below. Do not let the native control
+    // draw a second thumb synchronously while loading another annotation.
+    if(a->slider&&(m==TBM_SETPOS||m==TBM_SETRANGE))w=FALSE;
     auto v=DefSubclassProc(h,m,w,l);
-    if(m==BM_SETCHECK||m==BM_SETSTATE||m==WM_KILLFOCUS||m==WM_SETFOCUS||m==WM_ENABLE||
+    if(updateSlider||m==BM_SETCHECK||m==BM_SETSTATE||m==WM_KILLFOCUS||m==WM_SETFOCUS||m==WM_ENABLE||
        m==WM_LBUTTONUP||m==WM_LBUTTONDOWN||m==WM_KEYUP||m==CB_SETCURSEL||m==WM_SETTEXT){
         if(IsWindow(h))InvalidateRect(h,nullptr,FALSE);
     }
@@ -252,6 +374,41 @@ static LRESULT CALLBACK dialogProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,D
     if(m==WM_NCDESTROY){
         if(a->palette)RemovePropW(h,L"Mo.Palette");
         RemoveWindowSubclass(h,dialogProc,id);delete a;return DefSubclassProc(h,m,w,l);
+    }
+    if(auto form=a->annotations.get()){
+        auto& slide=form->slide;
+        if(m==WM_TIMER&&w==AnnotationSlide::clock){slide.tick(h);return 0;}
+        if(m==WM_SIZE||m==WM_DPICHANGED||m==WM_SHOWWINDOW||m==WM_ENTERSIZEMOVE||
+           m==WM_DESTROY||m==layoutAnnotations)slide.finish(h);
+        if(m==WM_COMMAND&&LOWORD(w)==annList&&HIWORD(w)==LBN_SELCHANGE){
+            int next=(int)SendMessageW(form->list,LB_GETCURSEL,0,0);
+            bool held=next>=0&&form->editing&&IsWindowVisible(h)&&motion()&&a->prepareBackground(scale(h))&&
+                      slide.hold(h,form->editorRect(),a->underlay,next<form->picked?-1:1);
+            auto result=DefSubclassProc(h,m,w,l);
+            if(!IsWindow(h))return result;
+            if(!held||!form->editing||!a->prepareBackground(scale(h))||!slide.play(h,form->editorRect(),a->underlay)){
+                slide.finish(h);
+                if(held)slide.invalidate(h);
+            }
+            return result;
+        }
+        if(slide.start&&(m==WM_PAINT||m==WM_PRINTCLIENT)){
+            float s=scale(h);
+            if(a->cachedScheme!=schemeIndex()||!a->prepareBackground(s))slide.finish(h);
+            else{
+                PAINTSTRUCT ps{};
+                HDC dc=m==WM_PAINT?BeginPaint(h,&ps):(HDC)w;
+                if(dc){
+                    BitBlt(dc,0,0,a->underlay.w,a->underlay.h,a->underlay.dc,0,0,SRCCOPY);
+                    slide.blit(h,h,dc);
+                    G g(dc);prep(g,s);
+                    float t=std::clamp(float((nowMs()-slide.start)/AnnotationSlide::duration),0.f,1.f);
+                    form->badge(g,4*t*(1-t));
+                }
+                if(m==WM_PAINT)EndPaint(h,&ps);
+                return 0;
+            }
+        }
     }
     if(a->palette){
         if(m==WM_ERASEBKGND)return TRUE;
@@ -285,18 +442,54 @@ static LRESULT CALLBACK dialogProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,D
     if(!a->custom&&!a->tool&&!a->modal&&!a->palette&&m==WM_ERASEBKGND){
         glassBackground(h,(HDC)w);return TRUE;
     }
-    if(m==WM_EXITSIZEMOVE||m==WM_SETTEXT||m==WM_SIZE||m==WM_DPICHANGED)a->underlay.reset();
+    if(m==WM_EXITSIZEMOVE||m==WM_SETTEXT||m==WM_SIZE||m==WM_DPICHANGED||m==WM_SHOWWINDOW)a->underlay.reset();
     if(a->custom||a->tool){
+        if(a->properties&&a->properties->handle(h,m,w,l))return 0;
         if(a->languages){
             auto lang=a->languages.get();
             if(m==WM_COMMAND&&LOWORD(w)==languageSearch&&HIWORD(w)==EN_CHANGE){lang->filter();return 0;}
             if(m==WM_COMMAND&&LOWORD(w)==IDOK&&lang->count()==0)return 0;
             if(m==WM_MOUSEWHEEL)return SendMessageW(lang->list,m,w,l);
             if(m==WM_SIZE){lang->layout();InvalidateRect(h,nullptr,FALSE);}
-            if(m==WM_GETMINMAXINFO){
-                auto info=(MINMAXINFO*)l;info->ptMinTrackSize={DpiScale(h,355),DpiScale(h,313)};return 0;
+        }
+        if(a->annotations&&(m==layoutAnnotations||(m==WM_SIZE&&w!=SIZE_MINIMIZED))){
+            if(m==layoutAnnotations&&a->annotations->visible(annContents)){
+                auto current=WindowRect(h);
+                auto work=GetWorkAreaRect(current,h);
+                int minHeight=std::min(DpiScale(h,512),work.dy);
+                if(!IsIconic(h)&&current.dy<minHeight){
+                    current.dy=std::min(DpiScale(h,580),work.dy);
+                    auto fit=ShiftRectToWorkArea(current,h,true);
+                    SetWindowPos(h,nullptr,fit.x,fit.y,fit.dx,fit.dy,SWP_NOZORDER|SWP_NOACTIVATE);
+                }
             }
-            if(m==WM_NCHITTEST){
+            auto form=a->annotations.get();
+            bool selection=m==layoutAnnotations&&w==annotationSelectionChanged&&form->total>0;
+            bool wasEditing=form->editing;
+            auto note=form->field(annContents);
+            Rect oldBounds=WindowRect(note);
+            form->layout();
+            if(!selection||wasEditing!=form->editing||oldBounds!=WindowRect(note))a->underlay.reset();
+            RECT editor=form->selectionRect();
+            RedrawWindow(h,selection?&editor:nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN);
+            return 0;
+        }
+        if(a->annotations&&m==WM_COMMAND&&((LOWORD(w)==annContents&&HIWORD(w)==EN_CHANGE)||
+           (annotationColor(LOWORD(w))&&HIWORD(w)==CBN_SELCHANGE))){
+            auto form=a->annotations.get();
+            int index=(int)SendMessageW(form->list,LB_GETCURSEL,0,0);
+            form->rows.erase(index);
+            InvalidateRect(form->list,nullptr,FALSE);
+        }
+        if(a->languages||a->annotations){
+            if(m==WM_GETMINMAXINFO){
+                auto info=(MINMAXINFO*)l;
+                int width=a->annotations?364:355;
+                int height=a->annotations?(a->annotations->total?512:342):313;
+                info->ptMinTrackSize={DpiScale(h,width),DpiScale(h,height)};
+                return 0;
+            }
+            if(m==WM_NCHITTEST&&!IsZoomed(h)){
                 auto rect=WindowRect(h);
                 int x=GET_X_LPARAM(l)-rect.x,y=GET_Y_LPARAM(l)-rect.y,pad=DpiScale(h,6);
                 bool left=x<pad,right=x>=rect.dx-pad,top=y<pad,bottom=y>=rect.dy-pad;
@@ -333,29 +526,49 @@ static LRESULT CALLBACK dialogProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,D
             return SendMessageW(h,WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(pt.x,pt.y));
         }
         if(m==WM_ERASEBKGND)return TRUE;
-        if((!a->tool||a->about)&&(m==WM_PAINT||m==WM_PRINTCLIENT))return render(h,m,w,[&](G& g,float W,float H,float s){a->draw(g,W,H,s);});
-        if(m==WM_COMMAND&&(HIWORD(w)==EN_SETFOCUS||HIWORD(w)==EN_KILLFOCUS||HIWORD(w)==CBN_SELCHANGE)){
+        if((!a->tool||a->about||a->annotations)&&(m==WM_PAINT||m==WM_PRINTCLIENT))return render(h,m,w,[&](G& g,float W,float H,float s){a->draw(g,W,H,s);});
+        // LBN_SELCHANGE and CBN_SELCHANGE share the same numeric code.
+        // The annotation list updates its own row and the editor separately.
+        if(m==WM_COMMAND&&!(a->annotations&&LOWORD(w)==annList&&HIWORD(w)==LBN_SELCHANGE)&&
+           (HIWORD(w)==EN_SETFOCUS||HIWORD(w)==EN_KILLFOCUS||HIWORD(w)==CBN_SELCHANGE)){
             InvalidateRect(h,nullptr,FALSE);
             if(l)InvalidateRect((HWND)l,nullptr,FALSE);
         }
     }
-    if(a->modal&&(m==WM_CTLCOLOREDIT||m==WM_CTLCOLORLISTBOX)){
+    if((a->modal||a->annotations)&&(m==WM_CTLCOLOREDIT||m==WM_CTLCOLORLISTBOX)){
         HDC dc=(HDC)w;SetBkColor(dc,tile().ToCOLORREF());SetDCBrushColor(dc,tile().ToCOLORREF());
         SetTextColor(dc,fg().ToCOLORREF());return (LRESULT)GetStockObject(DC_BRUSH);
     }
     return DefSubclassProc(h,m,w,l);
 }
-void propertyRow(HDC dc,HWND h,const char* label,const char* value,RECT k,RECT v,bool path){
+int propertyViewport(HWND h,HDC dc,int top,int bottom,int height){
+    DWORD_PTR skin=0;
+    if(!GetWindowSubclass(h,dialogProc,47,&skin)||bottom<=top)return 0;
+    auto& state=((DialogSkin*)skin)->properties;
+    if(!state)state=std::make_unique<PropertyScroll>();
+    state->top=top;state->bottom=bottom;state->total=height;
+    state->offset=std::clamp(state->offset,0,std::max(0,height-state->page()));
+    float s=scale(h),W=ClientRect(h).dx/s;
+    G g(dc);prep(g,s);
+    stroke(g,18,bottom/s+7,W-18,bottom/s+7,rule());
+    if(height>state->page()){
+        g.ResetTransform();
+        state->rail.draw(g,state->span(h),(W-10)*s,(float)top,s);
+    }
+    return state->offset;
+}
+void propertyRow(HDC dc,HWND h,const char* label,const char* value,RECT k,RECT v,bool path,bool shaded){
     float s=scale(h);G g(dc);prep(g,s);
     float height=(k.bottom-k.top)/s;
-    std::wstring title=ToWStrTemp(label);
+    std::wstring title=annotationLabel(ToWStrTemp(label));
     std::wstring body=ToWStrTemp(value);
     if(path&&body.size()>55){
         int capacity=std::max(30,(int)((v.right-v.left)/(s*8.1f)));
         if(body.size()>(size_t)capacity)body=body.substr(0,capacity/3)+L"…"+body.substr(body.size()-capacity*2/3+1);
     }
+    if(shaded)box(g,k.left/s-10,k.top/s,(v.right-k.left)/s+20,height,8,ink(colors().tile,dark()?145:175));
     text(g,title.c_str(),k.left/s,k.top/s,(k.right-k.left)/s,height,12.5f,low());
-    text(g,body.c_str(),v.left/s,v.top/s,(v.right-v.left)/s,height,12.5f,fg());
+    text(g,body.c_str(),v.left/s,v.top/s,(v.right-v.left)/s,height,13,path?violet():fg());
 }
 void glassBackground(HWND h,HDC dc){
     Rect rc=ClientRect(h);float s=scale(h);G g(dc);prep(g,s);
@@ -363,19 +576,32 @@ void glassBackground(HWND h,HDC dc){
     if(GetWindowSubclass(h,dialogProc,47,&skin))((DialogSkin*)skin)->draw(g,rc.dx/s,rc.dy/s,s);
     else paintGlass(h,g,rc.dx/s,rc.dy/s);
 }
-void dress(HWND h,bool modal,HWND host){
+void dress(HWND h,bool modal,HWND host,bool largeText){
     if(!h)return;
     DWORD_PTR old=0;if(GetWindowSubclass(h,dialogProc,47,&old))return;
-    auto a=new DialogSkin;a->h=h;a->modal=modal;
+    auto a=new DialogSkin;a->h=h;a->modal=modal;a->largeText=largeText;
     LONG style=GetWindowLongW(h,GWL_STYLE);LONG ex=GetWindowLongW(h,GWL_EXSTYLE);
     a->tool=host&&!modal&&!(style&(WS_CAPTION|WS_THICKFRAME));
     if(a->tool){
         wchar_t name[64]{};GetClassNameW(h,name,64);
         a->about=!lstrcmpW(name,L"MOPDF_ABOUT");
+        if(!lstrcmpW(name,annotationClass))a->annotations=std::make_unique<AnnotationForm>(h);
     }
     a->language=modal&&GetDlgItem(h,IDC_CHANGE_LANG_LANG_LIST);
     a->custom=a->language||(modal&&!(style&WS_THICKFRAME)&&!IsUIRtl());
     auto pos=WindowRect(h),body=ClientRect(h);float s=scale(h);HWND owner=host?host:GetWindow(h,GW_OWNER);
+    if(a->annotations){
+        a->font=CreateFontW(-px(14*s),0,0,0,FW_MEDIUM,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,uiFace);
+    }
+    if(a->language)a->glyph=0xe774;
+    else if(GetDlgItem(h,IDC_MO_SAVE_AS))a->glyph=0xe74e;
+    else if(GetDlgItem(h,IDC_FIND_EDIT))a->glyph=0xe721;
+    else if(GetDlgItem(h,IDC_GOTO_PAGE_EDIT))a->glyph=0xe8a5;
+    else if(GetDlgItem(h,IDC_FAV_NAME_EDIT))a->glyph=0xe734;
+    else if(GetDlgItem(h,IDC_GET_PASSWORD_EDIT))a->glyph=0xe72e;
+    else if(GetDlgItem(h,IDC_DEFAULT_LAYOUT))a->glyph=0xe713;
+    else if(GetDlgItem(h,IDC_DEFAULT_ZOOM))a->glyph=0xe71e;
+    else if(a->tool&&!a->about)a->glyph=0xe946;
     float stretch=1.35f;int pad=px(17*s),top=px(61*s),dx=0;
     if(a->custom){
         int width=std::max(px(316*s),body.dx+pad*2);
@@ -416,13 +642,27 @@ void dress(HWND h,bool modal,HWND host){
             set(h,20,&night,4);set(h,33,&corners,4);set(h,35,&bg,4);set(h,36,&tx,4);
         }
     }
+    // Commit the dialog and its child HWNDs together. A control can otherwise
+    // paint its native focus/selection before the skinned WM_PAINT arrives.
+    if((a->annotations||a->custom||a->tool)&&GetWindow(h,GW_CHILD)){
+        SetWindowLongW(h,GWL_STYLE,GetWindowLongW(h,GWL_STYLE)|WS_CLIPCHILDREN);
+        SetWindowLongW(h,GWL_EXSTYLE,GetWindowLongW(h,GWL_EXSTYLE)|WS_EX_COMPOSITED);
+    }
     SetWindowSubclass(h,dialogProc,47,(DWORD_PTR)a);
     for(HWND c=GetWindow(h,GW_CHILD);c;c=GetWindow(c,GW_HWNDNEXT)){
         wchar_t name[64]{};GetClassNameW(c,name,64);
         bool button=!lstrcmpiW(name,L"Button"),combo=!lstrcmpiW(name,L"ComboBox"),edit=!lstrcmpiW(name,L"Edit");
         int type=GetWindowLongW(c,GWL_STYLE)&BS_TYPEMASK;
         bool group=button&&type==BS_GROUPBOX,toggle=button&&(type==BS_AUTOCHECKBOX||type==BS_CHECKBOX);
-        if(edit&&(a->palette||a->custom))SetWindowSubclass(c,fieldProc,78,(DWORD_PTR)a->palette);
+        bool slider=a->annotations&&!lstrcmpiW(name,TRACKBAR_CLASSW);
+        if(a->annotations){
+            if(edit||combo)SendMessageW(c,WM_SETFONT,(WPARAM)a->font,FALSE);
+            if(slider){
+                auto tip=(HWND)SendMessageW(c,TBM_GETTOOLTIPS,0,0);
+                if(tip)SendMessageW(tip,TTM_ACTIVATE,FALSE,0);
+            }
+        }
+        if(edit&&(a->palette||a->custom||a->annotations))SetWindowSubclass(c,fieldProc,78,(DWORD_PTR)a->palette);
         if(edit&&(GetWindowLongW(c,GWL_STYLE)&ES_MULTILINE))mountScroll(c,ScrollOwner::Edit);
         if(!lstrcmpiW(name,L"ListBox")&&!(a->language&&a->custom))mountScroll(c,ScrollOwner::List);
         if(combo){
@@ -462,15 +702,22 @@ void dress(HWND h,bool modal,HWND host){
                 SendMessageW(c,CB_SETEDITSEL,0,MAKELPARAM(-1,0));
             if(group&&(GetWindowLongW(c,GWL_STYLE)&WS_VISIBLE)){ShowWindow(c,SW_HIDE);SetPropW(c,L"Mo.Group",(HANDLE)1);continue;}
         }
-        if(!a->custom&&!toggle&&(!button||type>BS_DEFPUSHBUTTON)&&!(a->palette&&!lstrcmpiW(name,L"Static")))continue;
-        if(!button&&!combo&&lstrcmpiW(name,L"Static"))continue;
+        if(!a->custom&&!a->annotations&&!toggle&&(!button||type>BS_DEFPUSHBUTTON)&&!(a->palette&&!lstrcmpiW(name,L"Static")))continue;
+        if(!button&&!combo&&!slider&&lstrcmpiW(name,L"Static"))continue;
         auto b=new SmallControl;b->skin=a;b->button=button;b->toggle=toggle;b->combo=combo;b->group=group;
-        if(toggle)b->check.move(SendMessageW(c,BM_GETCHECK,0,0)==BST_CHECKED?1:0,true);
+        b->slider=slider;
+        if(toggle)b->check.move(SendMessageW(c,BM_GETCHECK,0,0)==BST_CHECKED?1.f:0.f,true);
         SetWindowSubclass(c,controlProc,47,(DWORD_PTR)b);
     }
     if(a->language&&a->custom){
         a->languages=std::make_unique<Languages>();
         a->languages->init(h,a->font);
+    }
+    if(a->annotations){
+        auto form=a->annotations.get();
+        form->layout();
+        for(int id=annRect;id<=annDelete;++id)
+            SetWindowSubclass(form->field(id),AnnotationForm::editorProc,id,(DWORD_PTR)form);
     }
     mountGlass(h,owner,16,s,!a->custom&&!a->palette&&!a->tool,!a->tool||a->about);
     RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);

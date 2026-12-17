@@ -16,6 +16,15 @@
 
 构建脚本读取 vs2022 下对应的 Release 配置，编译 C、C++、汇编和字体资源，再静态链接。应用入口为 src/MoPDFStartup.cpp，窗口与命令处理在 src/MoPDF.cpp。
 
+## 本地回归测试
+
+在 `app` 目录运行以下两条命令。测试结果与主程序分目录输出，失败时命令返回非零退出码。
+
+    python -X utf8 build-mopdf.py --arch x64 --test
+    python -X utf8 build-mopdf.py --arch x64 --test-reader
+
+第一条检查通用工具库。第二条链接阅读器使用的引擎和界面代码，用内置 PDF 检查搜索、渲染、取消、缓存和标注操作。另存测试会在系统临时目录创建副本，回读后删除。测试不会改动个人设置或打开用户文档。
+
 ## 打包
 
 在 `app` 目录分别构建 x64、x86 和 ARM64。也可将 `MOPDF_MSVC_ROOT` 指向包含 `VC/Tools/MSVC` 与 `Windows Kits/10` 的工具链目录。此版本使用 Inno Setup 7.1.1，安装时需保留简体、繁体中文语言文件。将 ISCC.exe 加入 PATH 后执行以下命令。
@@ -57,7 +66,7 @@
 - src/MoHome.inl 和 src/MoLibrary.inl 负责原生 GDI+ 绘图、启动动效和文档记录列表。CanvasAboutUI.cpp 处理交互，Canvas.cpp 管理按需重绘。
 - Motion 的 cubicBezier 求解函数及 easeOut 控制点移植为 C++。浅色卡片描边、背景与弱填充采用 WPF UI 主题资源中的颜色值。未引入 Web 前端或 .NET 桌面运行库。
 - src/Theme.cpp、Toolbar.cpp、SvgIcons.cpp、Caption.cpp、wingui/TabsCtrl.cpp 和 wingui/TreeView.cpp 负责阅读界面。设置中的平滑滚动选项控制文档滚动。主页动画遵循 Windows 动画设置。
-- 修改窗口类、配置名、缓存目录、图标和版本资源。关闭上游更新检查与崩溃报告上传。手动检查更新时，WinHTTP 异步查询本项目的 GitHub 最新正式版。在线手册及项目主页由默认浏览器打开。阅读指南、字体和许可证以资源 401 至 408 内嵌，可从“关于”查看。
+- 修改窗口类、配置名、缓存目录、图标和版本资源。关闭上游更新检查与崩溃报告上传。程序每次正常启动时通过 WinHTTP 在后台查询 GitHub 最新正式版，仅在发现新版时提示。用户主动检查时显示进度和结果，启动时尚未结束的请求可直接复用。在线手册及项目主页由默认浏览器打开。阅读指南、字体和许可证以资源 401 至 408 内嵌，可从“关于”查看。
 - gfx/MoPDF-icon.ps1 生成多尺寸图标。docs/make-mopdf-guide.py 可重新生成指南，需 ReportLab、pypdf 和上述华为字体文件。重新生成素材并非编译的必要步骤。
 - 保留原有的 PDF、电子书和图片阅读引擎。翻译表直接使用 MoPDF 字符串。旧版限制文件名、DDE 服务名、浏览器插件注册表键及环境变量集中在 src/LegacyInterop.h。新部署可使用 docs/mopdfrestrict.ini，同目录已有旧版策略文件时优先执行旧策略。
 

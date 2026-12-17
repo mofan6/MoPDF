@@ -102,6 +102,7 @@ void DeleteOldSelectionInfo(MainWindow* win, bool alsoTextSel) {
         return;
     }
 
+    tab->tools.quick = {};
     delete tab->selectionOnPage;
     tab->selectionOnPage = nullptr;
     if (alsoTextSel && tab->AsFixed()) {

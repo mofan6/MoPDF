@@ -13,6 +13,9 @@ enum class AnnotationType;
 struct PageInfo {
     /* data that is constant for a given page. page size in document units */
     RectF page{};
+    // A resize changes the scale, not the page geometry at unit zoom.
+    SizeF rotatedSize{};
+    int sizeRotation = 0;
 
     /* data that is calculated when needed. actual content size within a page (View target) */
     RectF contentBox{};
@@ -91,6 +94,8 @@ struct DisplayModel : DocController {
     float GetZoomVirtual(bool absolute = false) const override;
     float GetNextZoomStep(float towards) const override;
     void SetViewPortSize(Size size) override;
+    void UpdateViewPortSize(Size size, bool preview);
+    bool IsResizePreview() const { return resizeAnchor.page > 0; }
 
     // table of contents
     TocTree* GetToc() override;
@@ -184,7 +189,7 @@ struct DisplayModel : DocController {
     bool ScrollScreenToRect(int pageNo, Rect rec);
 
     ScrollState GetScrollState();
-    void SetScrollState(const ScrollState& state);
+    void SetScrollState(const ScrollState& state, bool preview = false);
 
     void CopyNavHistory(DisplayModel& orig);
 
@@ -211,7 +216,7 @@ struct DisplayModel : DocController {
     void AddNavPoint();
     RectF GetContentBox(int pageNo) const;
     void CalcZoomReal(float zoomVirtual);
-    void GoToPage(int pageNo, int scrollY, bool addNavPt = false, int scrollX = -1);
+    void GoToPage(int pageNo, int scrollY, bool addNavPt = false, int scrollX = -1, bool preview = false);
     bool GoToPrevPage(int scrollY);
     int GetPageNextToPoint(Point pt) const;
 
@@ -234,6 +239,7 @@ struct DisplayModel : DocController {
     Rect viewPort;
     /* total size of view port (draw area), including scroll bars */
     Size totalViewPortSize;
+    ScrollState resizeAnchor;
 
     WindowMargin windowMargin;
     Size pageSpacing;
@@ -263,7 +269,7 @@ struct DisplayModel : DocController {
     bool inPresentation = false;
 
     /* allow resizing a window without triggering a new rendering (needed for window destruction) */
-    bool pauseRendering = false;
+    AtomicBool pauseRendering = 0;
 };
 
 extern bool gPredictiveRender;

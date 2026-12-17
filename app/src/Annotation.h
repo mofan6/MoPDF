@@ -45,6 +45,7 @@ enum class AnnotationChange {
 };
 
 class EngineMupdf;
+class EngineBase;
 extern "C" struct pdf_annot;
 
 extern const char* gAnnotationTextIcons;
@@ -85,13 +86,20 @@ struct AnnotCreateArgs {
     int borderWidth = -1;
     bool setContentToSelection = false;
     TempStr content = nullptr;
+    const PointF* stroke = nullptr;
+    int strokeSize = 0;
+    const Vec<RectF>* selection = nullptr;
+    const PointF* endPoint = nullptr;
+    bool arrow = false;
+    unsigned batch = 0;
 };
 
 int PageNo(Annotation*);
 RectF GetBounds(Annotation*);
 RectF GetRect(Annotation*);
 void SetRect(Annotation*, RectF);
-void SetQuadPointsAsRect(Annotation*, const Vec<RectF>&);
+struct RenderedBitmap;
+RenderedBitmap* MakeAnnotationPreview(Annotation*, float zoom, int rotation);
 // Vec<Annotation*> FilterAnnotationsForPage(Vec<Annotation*>* annots, int pageNo);
 
 // EditAnnotations.cpp
@@ -129,7 +137,15 @@ void SetLineStartStyles(Annotation*, int start);
 bool IsAnnotationEq(Annotation* a1, Annotation* a2);
 void PdfColorToFloat(PdfColor c, float rgb[3]);
 
-void DeleteAnnotation(Annotation*);
+bool CanEditAnnotation(Annotation*);
+bool DeleteAnnotation(Annotation*, unsigned batch = 0);
+bool ClearPageTextMarkup(EngineBase*, int pageNo, const Vec<RectF>& lines, unsigned batch);
+unsigned NextAnnotationBatch(EngineBase*);
+bool CanUndoAnnotation(EngineBase*);
+bool CanRedoAnnotation(EngineBase*);
+bool ReplayAnnotation(EngineBase*, bool redo, Annotation** affected = nullptr);
+Annotation* FindErasableAnnotation(EngineBase*, int pageNo, PointF pos, float radius);
+Annotation* FindMovableAnnotation(EngineBase*, int pageNo, PointF pos, float radius);
 bool AnnotationCanBeMoved(AnnotationType);
 bool AnnotationCanBeResized(AnnotationType);
 bool AnnotationSupportsColor(AnnotationType);

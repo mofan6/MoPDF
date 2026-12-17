@@ -37,13 +37,13 @@ static gp::Font* typeface(float size,bool bold,int family){
     f.font=new gp::Font(name,size,gp::FontStyleRegular,gp::UnitPixel,family==2?nullptr:uiPrivate);
     return f.font;
 }
+enum TextStyle { TextBold=1, TextCenter=2, TextIcon=4, TextLatin=8, TextWrap=16 };
 bool typeset(G&,const wchar_t*,float,float,float,float,float,C,int);
-static void text(G& g,const wchar_t* s,float x,float y,float w,float h,float size,C col,
-                 bool bold=false,bool center=false,bool latin=false) {
+static void textBlock(G& g,const wchar_t* s,float x,float y,float w,float h,float size,C col,int style) {
     if(!s||w<4)return;
-    if(typeset(g,s,x,y,w,h,size,col,(bold?1:0)|(center?2:0)|(latin?8:0)))return;
+    if(typeset(g,s,x,y,w,h,size,col,style))return;
     g.SetTextRenderingHint(gp::TextRenderingHintAntiAliasGridFit);
-    auto f=typeface(size,bold,latin?1:0);
+    auto f=typeface(size,(style&TextBold)!=0,(style&TextLatin)?1:0);
     // Align the text baseline and the left edge to device pixels on fractional DPI screens.
     gp::Matrix mat;g.GetTransform(&mat);float m[6];mat.GetElements(m);
     if(m[1]==0&&m[2]==0&&m[0]>0&&m[3]>0){
@@ -51,17 +51,21 @@ static void text(G& g,const wchar_t* s,float x,float y,float w,float h,float siz
         y=(roundf((y+h*.5f)*m[3]+m[5])-m[5])/m[3]-h*.5f;
     }
     gp::StringFormat fmt(gp::StringFormat::GenericTypographic());
-    fmt.SetFormatFlags(gp::StringFormatFlagsNoWrap);
+    fmt.SetFormatFlags((style&TextWrap)?0:gp::StringFormatFlagsNoWrap);
     fmt.SetLineAlignment(gp::StringAlignmentCenter);
-    fmt.SetAlignment(center?gp::StringAlignmentCenter:gp::StringAlignmentNear);
+    fmt.SetAlignment((style&TextCenter)?gp::StringAlignmentCenter:gp::StringAlignmentNear);
     fmt.SetTrimming(gp::StringTrimmingEllipsisCharacter);
     gp::SolidBrush b(col);
     g.DrawString(s,-1,f,gp::RectF(x,y,w,h),&fmt,&b);
 }
+static void text(G& g,const wchar_t* s,float x,float y,float w,float h,float size,C col,
+                 bool bold=false,bool center=false,bool latin=false) {
+    textBlock(g,s,x,y,w,h,size,col,(bold?TextBold:0)|(center?TextCenter:0)|(latin?TextLatin:0));
+}
 static void symbol(G& g,int code,float x,float y,float size,C c){
     wchar_t s[]={(wchar_t)code,0};
     float r=ceilf(size*.85f);
-    if(typeset(g,s,x-r,y-r,r*2,r*2,size,c,6))return;
+    if(typeset(g,s,x-r,y-r,r*2,r*2,size,c,TextIcon|TextCenter))return;
     g.SetTextRenderingHint(gp::TextRenderingHintAntiAliasGridFit);
     auto f=typeface(size,false,2);
     gp::StringFormat fmt;
@@ -86,19 +90,20 @@ static void monogram(G& g,float x,float y,float s) {
     gp::SolidBrush accent(ink(blend(colors().button,0xffffff,191)));g.FillPolygon(&accent,mid,4);
     g.Restore(a);
 }
-// Port of Motion's cubicBezier solver, with its easeOut control points.
+// Port of Motion's cubicBezier solver.
 static double bez(double t,double a,double b){return t*(3*(1-t)*((1-t)*a+t*b)+t*t);}
-static float ease(double x) {
+static float cubicEase(double x,double x1,double y1,double x2,double y2) {
     if(x>=1)return 1; if(x<=0)return 0;
     double lo=0,hi=1,t=x;
     for(int i=0;i<40;i++){
         if(!(t>=lo && t<=hi))t=(lo+hi)*.5;
-        double d=bez(t,0,.58)-x;
+        double d=bez(t,x1,x2)-x;
         if(d*d<1e-28) break;
         if(d>0)hi=t;else lo=t;
-        double step=bez(t+1e-7,0,.58)-x-d;
+        double step=bez(t+1e-7,x1,x2)-x-d;
         t=step!=0?t-d*1e-7/step:(lo+hi)*.5;
     }
-    return (float)bez(t,0,1);
+    return (float)bez(t,y1,y2);
 }
+static float ease(double x){return cubicEase(x,0,0,.58,1);}
 }

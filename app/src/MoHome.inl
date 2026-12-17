@@ -1,6 +1,7 @@
 #include "MoDraw.inl"
 #include "MoLandscape.inl"
 namespace Mo {
+HDC homeTile(int width,int height);
 // The reader buffer is the clean home plate. Hover never recreates the
 // link list, orders the history or re-rasterizes the whole landscape.
 void paintHomeHover(MainWindow* win,HDC dc){
@@ -20,8 +21,8 @@ void paintHomeHover(MainWindow* win,HDC dc){
             BitBlt(out,r.x,r.y,r.dx,r.dy,win->buffer->hdcBuffer,r.x,r.y,SRCCOPY);
             continue;
         }
-        DoubleBuffer b(h,Rect(0,0,r.dx,r.dy));
-        HDC tile=b.GetDC();
+        HDC tile=homeTile(r.dx,r.dy);
+        if(!tile)continue;
         BitBlt(tile,0,0,r.dx,r.dy,win->buffer->hdcBuffer,r.x,r.y,SRCCOPY);
         {
             G g(tile);g.SetPageUnit(gp::UnitPixel);g.ScaleTransform(s,s);
@@ -76,6 +77,8 @@ static void pages(G& g,float x,float y,float ratio,float intro){
 }
 static gp::Bitmap* heroCache=nullptr;
 static gp::Bitmap* finishedHero=nullptr;
+static gp::Bitmap* birdLayer=nullptr;
+static HBITMAP resizeLandscape=nullptr;
 struct FanRegion {
     HWND canvas=nullptr;
     int left=0,top=0,x=0,y=0,w=0,h=0;
@@ -86,31 +89,39 @@ bool tickFan(MainWindow* win){
     double now=frameTime();
     float intro=ease((now-win->moIntroTime)/610.);
     HWND hwnd=win->hwndCanvas;
-    if(fan.canvas!=hwnd||!heroCache||intro>=1||
+    if(fan.canvas!=hwnd||!heroCache||intro>=1||!motion()||
        !win->buffer||GetUpdateRect(hwnd,nullptr,FALSE))return false;
     // Keep links, thumbnails, text and the hero background intact. Only the
     // flock of birds moves across the sky.
-    auto tile=heroCache->Clone(fan.x,fan.y,fan.w,fan.h,PixelFormat32bppPARGB);
-    if(!tile||tile->GetLastStatus()!=gp::Ok){delete tile;return false;}
+    if(!birdLayer||birdLayer->GetWidth()!=fan.w||birdLayer->GetHeight()!=fan.h){
+        delete birdLayer;
+        birdLayer=new gp::Bitmap(fan.w,fan.h,PixelFormat32bppPARGB);
+        if(birdLayer->GetLastStatus()!=gp::Ok){delete birdLayer;birdLayer=nullptr;return false;}
+    }
     {
-        G layer(tile);layer.SetPageUnit(gp::UnitPixel);layer.SetSmoothingMode(gp::SmoothingModeAntiAlias);
+        G layer(birdLayer);layer.SetPageUnit(gp::UnitPixel);
+        layer.SetCompositingMode(gp::CompositingModeSourceCopy);
+        if(layer.DrawImage(heroCache,gp::Rect(0,0,fan.w,fan.h),fan.x,fan.y,fan.w,fan.h,gp::UnitPixel)!=gp::Ok)return false;
+        layer.SetCompositingMode(gp::CompositingModeSourceOver);
+        layer.SetSmoothingMode(gp::SmoothingModeAntiAlias);
         layer.TranslateTransform(-(float)fan.x,-(float)fan.y);
         layer.ScaleTransform(fan.dpi,fan.dpi);
         pages(layer,fan.cx,fan.cy,fan.ratio,intro);
     }
     int x=fan.left+fan.x,y=fan.top+fan.y;
     HDC dst=win->buffer->GetDC();
-    {G g(dst);g.SetPageUnit(gp::UnitPixel);g.DrawImage(tile,x,y,fan.w,fan.h);}
-    delete tile;
+    {G g(dst);g.SetPageUnit(gp::UnitPixel);g.DrawImage(birdLayer,x,y,fan.w,fan.h);}
     auto out=GetDC(hwnd);BitBlt(out,x,y,fan.w,fan.h,dst,x,y,SRCCOPY);ReleaseDC(hwnd,out);
     return true;
 }
 void freeHero(){
+    delete birdLayer;birdLayer=nullptr;
     delete heroCache;heroCache=nullptr;
     delete finishedHero;finishedHero=nullptr;
+    if(resizeLandscape){DeleteObject(resizeLandscape);resizeLandscape=nullptr;}
     fan.canvas=nullptr;
 }
-static void hero(HWND hwnd,G& g,float x,float y,float w,float h,float progress,bool cn,bool allowOpen){
+static void hero(HWND hwnd,G& g,float x,float y,float w,float h,float progress,bool cn,bool allowOpen,bool resizing){
     auto saved=g.Save();g.TranslateTransform(x,y);
     float cx=w*.545f,cy=h*.262f;
     gp::Matrix mat;float tr[6];g.GetTransform(&mat);mat.GetElements(tr);
@@ -118,8 +129,13 @@ static void hero(HWND hwnd,G& g,float x,float y,float w,float h,float progress,b
     static int lastTheme=-1;
     if(lastTheme!=schemeIndex()){freeHero();lastTheme=schemeIndex();}
     static float lastDpi=0;
-    if(!heroCache||heroCache->GetWidth()!=dx||heroCache->GetHeight()!=dy||lastDpi!=dpi){
-        delete heroCache;delete finishedHero;finishedHero=nullptr;lastDpi=dpi;
+    // Resize the original landscape only. Birds, type and controls stay at
+    // native resolution. The settled paint builds the exact-size landscape.
+    bool changed=heroCache&&(heroCache->GetWidth()!=dx||heroCache->GetHeight()!=dy);
+    bool preview=resizing&&changed&&lastDpi==dpi;
+    if(!resizing&&resizeLandscape){DeleteObject(resizeLandscape);resizeLandscape=nullptr;}
+    if(!heroCache||lastDpi!=dpi||(changed&&!preview)){
+        freeHero();lastDpi=dpi;
         heroCache=new gp::Bitmap(dx,dy,PixelFormat32bppPARGB);
         G canvas(heroCache);canvas.SetPageUnit(gp::UnitPixel);
         canvas.SetSmoothingMode(gp::SmoothingModeAntiAlias);canvas.ScaleTransform(dpi,dpi);
@@ -128,7 +144,7 @@ static void hero(HWND hwnd,G& g,float x,float y,float w,float h,float progress,b
         landscape(canvas,w,h,schemeIndex(),true);
     }
     fan.canvas=nullptr;
-    if(progress<1&&w>=510){
+    if(!preview&&progress<1&&w>=510){
         float ratio=std::min(h/237.f,w/750.f);
         int l=(int)floorf((cx-26*ratio)*dpi);
         int t=(int)floorf((cy-23*ratio)*dpi);
@@ -136,15 +152,37 @@ static void hero(HWND hwnd,G& g,float x,float y,float w,float h,float progress,b
         int b=std::min(dy,(int)ceilf((cy+42*ratio)*dpi));
         fan={hwnd,(int)roundf(tr[4]),(int)roundf(tr[5]),l,t,r-l,b-t,dpi,ratio,cx,cy};
     }
-    if(progress>=1&&w>=510&&!finishedHero){
+    if(!preview&&progress>=1&&w>=510&&!finishedHero){
         finishedHero=heroCache->Clone(0,0,dx,dy,PixelFormat32bppPARGB);
         G final(finishedHero);final.SetPageUnit(gp::UnitPixel);final.SetSmoothingMode(gp::SmoothingModeAntiAlias);
         final.ScaleTransform(dpi,dpi);pages(final,cx,cy,std::min(h/237.f,w/750.f),1);
     }
     auto layer=g.Save();g.ResetTransform();
-    g.DrawImage(progress>=1&&finishedHero?finishedHero:heroCache,(int)roundf(tr[4]),(int)roundf(tr[5]),dx,dy);
+    int leftPx=(int)roundf(tr[4]),topPx=(int)roundf(tr[5]);
+    bool drawn=false;
+    if(preview){
+        // Flatten the transparent corners onto the panel once. GDI can then
+        // stretch a plain bitmap without resampling the alpha channel.
+        if(!resizeLandscape)heroCache->GetHBITMAP(ink(colors().panel),&resizeLandscape);
+        if(resizeLandscape){
+            HDC out=g.GetHDC();
+            if(out){
+                HDC src=CreateCompatibleDC(out);
+                if(src){
+                    auto old=SelectObject(src,resizeLandscape);
+                    int mode=SetStretchBltMode(out,COLORONCOLOR);
+                    drawn=StretchBlt(out,leftPx,topPx,dx,dy,src,0,0,heroCache->GetWidth(),heroCache->GetHeight(),SRCCOPY);
+                    SetStretchBltMode(out,mode);
+                    SelectObject(src,old);
+                    DeleteDC(src);
+                }
+                g.ReleaseHDC(out);
+            }
+        }
+    }
+    if(!drawn)g.DrawImage(!preview&&progress>=1&&finishedHero?finishedHero:heroCache,leftPx,topPx,dx,dy);
     g.Restore(layer);
-    if(w>=510&&progress<1){
+    if(w>=510&&(preview||progress<1)){
         gp::GraphicsPath clip;shape(clip,0,0,w,h,22);g.SetClip(&clip);
         pages(g,cx,cy,std::min(h/237.f,w/750.f),progress);
     }

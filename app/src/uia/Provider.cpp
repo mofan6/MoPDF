@@ -10,6 +10,23 @@
 #include "uia/DocumentProvider.h"
 #include "uia/StartPageProvider.h"
 
+HRESULT CreateChildRuntimeId(HWND canvas, LONG child, SAFEARRAY** result) {
+    if (!result) return E_POINTER;
+    *result = nullptr;
+    auto ids = SafeArrayCreateVector(VT_I4, 0, 2);
+    if (!ids) return E_OUTOFMEMORY;
+    LONG values[] = {HandleToLong(canvas), child};
+    for (LONG i = 0; i < 2; ++i) {
+        auto hr = SafeArrayPutElement(ids, &i, &values[i]);
+        if (FAILED(hr)) {
+            SafeArrayDestroy(ids);
+            return hr;
+        }
+    }
+    *result = ids;
+    return S_OK;
+}
+
 MoPDFUIAutomationProvider::MoPDFUIAutomationProvider(HWND hwnd)
     : refCount(1), canvasHwnd(hwnd), startpage(nullptr), document(nullptr) {
     startpage = new MoPDFUIAutomationStartPageProvider(hwnd, this);
@@ -95,7 +112,7 @@ HRESULT STDMETHODCALLTYPE MoPDFUIAutomationProvider::GetPropertyValue(PROPERTYID
         return S_OK;
     } else if (propertyId == UIA_NativeWindowHandlePropertyId) {
         pRetVal->vt = VT_I4;
-        pRetVal->lVal = (LONG)canvasHwnd;
+        pRetVal->lVal = HandleToLong(canvasHwnd);
         return S_OK;
     }
 

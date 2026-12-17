@@ -5,7 +5,27 @@ static int menuIcon(int cmd,int group){
         const int ic[]={0xe8a5,0xe7b3,0xe774,0xe71e,0xe8b3,0xe734,0xe713,0xe897};
         return ic[group%8];
     }
+    if(cmd>=CmdCreateAnnotFirst&&cmd<=CmdCreateAnnotLast)return annotationGlyph(cmd);
     switch(cmd){
+        case CmdEditAnnotations:return 0xe70f;
+        case CmdSaveAnnotationsNewFile:return 0xe792;
+        case CmdDeleteAnnotation:return 0xe74d;
+        case CmdShowAnnotations:case CmdToggleShowAnnotations:return 0xe7b3;
+        case CmdHideAnnotations:return 0xed1a;
+        case CmdSearchSelectionWithGoogle:case CmdSearchSelectionWithBing:
+        case CmdSearchSelectionWithWikipedia:case CmdSearchSelectionWithGoogleScholar:return 0xe721;
+        case CmdTranslateSelectionWithGoogle:case CmdTranslateSelectionWithDeepL:return 0xe8c1;
+        case CmdSelectAll:return 0xe8b3;
+        case CmdCopyLinkTarget:return 0xe71b;
+        case CmdCopyComment:return 0xe90a;
+        case CmdCopyImage:return 0xe91b;
+        case CmdFavoriteDel:return 0xe735;
+        case CmdGoToPage:return 0xe8a5;
+        case CmdGoToFirstPage:return 0xe892;
+        case CmdGoToLastPage:return 0xe893;
+        case CmdNewWindow:return 0xe78b;
+        case CmdDuplicateInNewTab:case CmdDuplicateInNewWindow:return 0xe8c8;
+        case CmdSinglePageView:return 0xe8a5;
         case CmdOpenFile:return 0xe8e5;
         case CmdPrint:return 0xe749;
         case CmdExit:return 0xe7e8;
@@ -114,6 +134,7 @@ struct MenuSlide {
 };
 struct Flyout {
     HWND h=nullptr,owner=nullptr;MainWindow* win=nullptr;
+    HWND field=nullptr;
     int fieldWidth=0,fieldHeight=0;
     int mode=0,ax=0,ay=0,x=0,y=0,answer=0,hot=-1,down=-1;bool done=false;
     float s=1,offset=0,total=0,view=0,drag=-1;
@@ -163,7 +184,19 @@ struct Flyout {
             if(!GetMenuItemInfoW(menu,i,TRUE,&item))continue;
             MenuEntry e;e.cmd=(int)item.wID;e.sub=item.hSubMenu;e.divider=(item.fType&MFT_SEPARATOR)!=0;
             e.checked=item.fState&MFS_CHECKED;e.disabled=(item.fState&MFS_DISABLED)||e.divider;
-            e.icon=menuIcon(e.cmd,root?i:-1);
+            if(mode==5){
+                switch(e.cmd){
+                    case WM_UNDO:e.icon=0xe7a7;break;
+                    case WM_CUT:e.icon=0xe8c6;break;
+                    case WM_COPY:e.icon=0xe8c8;break;
+                    case WM_PASTE:e.icon=0xe77f;break;
+                    case WM_CLEAR:e.icon=0xe74d;break;
+                    case EM_SETSEL:e.icon=0xe8b3;break;
+                }
+            }else if(mode!=3){
+                int command=e.sub&&!root?(int)GetMenuItemID(e.sub,0):e.cmd;
+                e.icon=menuIcon(command,root?i:-1);
+            }
             std::wstring v(value);size_t ix=v.find(L'\t');if(ix!=v.npos){e.hint=v.substr(ix+1);v.resize(ix);}
             ix=v.find(L'&');if(ix+1<v.size()&&ix!=v.npos)e.key=(wchar_t)towupper(v[ix+1]);
             e.name=cleanLabel(v);if(!e.divider&&e.name.empty())continue;
@@ -173,7 +206,7 @@ struct Flyout {
         if(entries.empty()){done=true;return;}
         MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromPoint({ax,ay},MONITOR_DEFAULTTONEAREST),&mi);
         RECT work=mi.rcWork;int margin=px(8*s);
-        int width=std::min((int)(work.right-work.left)-margin*2,px((root?238:(mode==2||mode==3)?214:315)*s));
+        int width=std::min((int)(work.right-work.left)-margin*2,px((root?238:(mode==2||mode==3||mode==5||mode==penMenu)?224:315)*s));
         int height=std::min((int)(work.bottom-work.top)-margin*2,px((total+60)*s));
         if(mode==3){
             if(fieldWidth>0)width=std::min(width,std::max(px(166*s),fieldWidth));
@@ -185,6 +218,9 @@ struct Flyout {
             height=std::max(height,px(115*s));
         }
         view=height/s-60;
+        if(field&&total>view){
+            for(const auto& e:entries)if(e.checked)offset=std::clamp(e.y+e.height/2-view/2,0.f,total-view);
+        }
         x=std::clamp(ax,(int)work.left+margin,(int)work.right-margin-width);
         y=std::clamp(ay,(int)work.top+margin,(int)work.bottom-margin-height);
         SetWindowPos(h,HWND_TOP,x,y,width,height,SWP_NOACTIVATE);
@@ -263,19 +299,26 @@ struct Flyout {
             if(e.divider){stroke(g,17,mid,W-17,mid,rule());continue;}
             bool on=lit&&!e.disabled;
             C c=e.disabled?low(137):on?violet():fg();
-            if(root){
+            bool swatch=field&&annotationColor(GetDlgCtrlID(field));
+            bool option=mode==penMenu&&drawPenOption(g,e.cmd,W,mid,e.checked,c);
+            if(option){
+                if(e.checked)symbol(g,0xe73e,W-26,mid,13,violet());
+            }else if(swatch){
+                colorSwatch(g,field,e.cmd-1,26,mid);
+                if(e.checked)symbol(g,0xe73e,W-26,mid,13,violet());
+            }else if(root){
                 box(g,16,mid-13,26,26,8,ink(on?colors().button:colors().active,on?255:210));
                 symbol(g,e.icon,29,mid,14,on?ink(0xffffff):violet());
             }else if(e.checked||e.icon)symbol(g,e.checked?0xe73e:e.icon,26,mid,14,e.checked||on?violet():e.disabled?low(125):low());
             else box(g,24,mid-2,4,4,2,on?violet():low(90));
-            float tail=20;
+            float tail=swatch||option?43.f:20.f;
             if(e.sub)tail=42;
             else if(!e.hint.empty()){
                 float tw=std::min(W*.4f,13+7.f*(float)e.hint.size());tail=tw+24;
                 box(g,W-tw-16,mid-10,tw,20,6,ink(colors().fg,14),rule());
                 text(g,e.hint.c_str(),W-tw-16,e.y,tw,e.height,11,low(e.disabled?140:255),false,true,true);
             }
-            float start=root?53:43;
+            float start=root?53.f:43.f;
             text(g,e.name.c_str(),start,e.y,W-tail-start,e.height,root?13.5f:13,c,root&&on);
         }
     }
@@ -337,8 +380,14 @@ struct Flyout {
     void content(G& g,float W,float H){
         bool root=mode==1&&stack.size()==1;
         if(root)monogram(g,16,12,25);
-        else{box(g,14,11,28,28,9,active());symbol(g,stack.size()>1?0xe72b:mode==2||mode==3?0xe71e:mode==4?0xe737:0xe8a5,28,25,14,violet());}
-        text(g,stack.back().title.c_str(),51,0,W-96,49,root?17:14,fg(),true,false,root);
+          else{
+              int id=field?GetDlgCtrlID(field):0;
+              int glyph=stack.size()>1?0xe72b:annotationColor(id)?0xe790:
+                        (id>=annAlign&&id<=annOpacity)||mode==5||mode==penMenu?0xe70f:id==IDC_DEFAULT_LAYOUT?0xe8a5:
+                        mode==2||mode==3?0xe71e:mode==4?0xe737:0xe8a5;
+              box(g,14,11,28,28,9,active());symbol(g,glyph,28,25,14,violet());
+          }
+        text(g,stack.back().title.c_str(),51,0,W-96,49,root?17.f:14.f,fg(),true,false,root);
         symbol(g,0xe711,W-25,24,12,low());stroke(g,14,47,W-14,47,rule());
         auto old=g.Save();g.SetClip(gp::RectF(0,51,W,view));g.TranslateTransform(0.f,51-offset);
         highlight.advance(nowMs());
@@ -422,10 +471,10 @@ static LRESULT CALLBACK flyoutProc(HWND h,UINT m,WPARAM w,LPARAM l){
     }
     return DefWindowProcW(h,m,w,l);
 }
-static int runFlyout(MainWindow* win,HWND owner,HMENU menu,int x,int y,int mode,const wchar_t* title,wchar_t mnemonic=0,int fw=0,int fh=0){
+static int runFlyout(MainWindow* win,HWND owner,HMENU menu,int x,int y,int mode,const wchar_t* title,wchar_t mnemonic=0,int fw=0,int fh=0,HWND field=nullptr){
     if(!menu||!IsMenu(menu))return 0;
     Flyout f;f.owner=owner;f.win=win;f.mode=mode;f.ax=x;f.ay=y;f.s=scale(f.owner);
-    f.fieldWidth=fw;f.fieldHeight=fh;
+    f.fieldWidth=fw;f.fieldHeight=fh;f.field=field;
     if(mode==4)title=ui("&Window","窗口","Window");
     f.stack.push_back({menu,title?title:mode==1?L"MoPDF":mode==2?(ui("Zoom","缩放","Zoom")):(ui("&Options","快捷操作","Actions"))});
     f.h=surfaceWnd(f.owner,L"MoPDF.Menu",flyoutProc,&f,x,y,1,1,WS_EX_LAYERED);
@@ -460,8 +509,50 @@ static int runFlyout(MainWindow* win,HWND owner,HMENU menu,int x,int y,int mode,
 int popup(MainWindow* win,HMENU menu,int x,int y,int mode,wchar_t accelerator){
     return runFlyout(win,win->hwndFrame,menu,x,y,mode,nullptr,accelerator);
 }
+// Hand editing back to the original HWND. This preserves the control's
+// undo buffer, validation, input method and password restrictions.
+static bool editMenu(HWND field,LPARAM point){
+    if(!IsWindowEnabled(field))return false;
+    auto owner=GetAncestor(field,GA_ROOT);
+    if(!owner)return false;
+    HMENU menu=CreatePopupMenu();
+    if(!menu)return false;
+    SetFocus(field);
+    auto style=GetWindowLongW(field,GWL_STYLE);
+    bool editable=!(style&ES_READONLY);
+    bool secret=(style&ES_PASSWORD)||SendMessageW(field,EM_GETPASSWORDCHAR,0,0);
+    DWORD start=0,end=0;
+    SendMessageW(field,EM_GETSEL,(WPARAM)&start,(LPARAM)&end);
+    bool selected=end!=start;
+    auto add=[&](int cmd,const wchar_t* name,const wchar_t* key,bool enabled){
+        auto title=std::wstring(name)+L"\t"+key;
+        AppendMenuW(menu,MF_STRING|(enabled?0:MF_GRAYED),cmd,title.c_str());
+    };
+    add(WM_UNDO,ui("Undo","撤销","Undo"),L"Ctrl+Z",editable&&SendMessageW(field,EM_CANUNDO,0,0));
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    add(WM_CUT,ui("Cut","剪切","Cut"),L"Ctrl+X",editable&&selected&&!secret);
+    add(WM_COPY,ui("Copy","复制","Copy"),L"Ctrl+C",selected&&!secret);
+    add(WM_PASTE,ui("Paste","粘贴","Paste"),L"Ctrl+V",editable&&IsClipboardFormatAvailable(CF_UNICODETEXT));
+    add(WM_CLEAR,ui("Delete","删除","Delete"),L"Del",editable&&selected);
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    add(EM_SETSEL,ui("Select &All","全选","Select all"),L"Ctrl+A",GetWindowTextLengthW(field)>0);
+    POINT pt{GET_X_LPARAM(point),GET_Y_LPARAM(point)};
+    if(pt.x==-1&&pt.y==-1){
+        GetCaretPos(&pt);pt.y+=DpiScale(field,18);
+        ClientToScreen(field,&pt);
+    }
+    int cmd=runFlyout(nullptr,owner,menu,pt.x,pt.y,5,ui("Edit","编辑文本","Edit text"));
+    DestroyMenu(menu);
+    if(cmd&&IsWindow(field)&&GetAncestor(field,GA_ROOT)==owner){
+        if(cmd==EM_SETSEL)SendMessageW(field,EM_SETSEL,0,-1);
+        else SendMessageW(field,cmd,0,0);
+    }
+    return true;
+}
 static void pickCombo(HWND combo){
     int n=(int)SendMessageW(combo,CB_GETCOUNT,0,0);if(n<=0)return;
+    int control=GetDlgCtrlID(combo);
+    bool property=control>=annAlign&&control<=annOpacity;
     int selected=(int)SendMessageW(combo,CB_GETCURSEL,0,0);
     HMENU menu=CreatePopupMenu();if(!menu)return;
     for(int i=0;i<n;i++){
@@ -470,7 +561,7 @@ static void pickCombo(HWND combo){
         std::vector<wchar_t> tmp(len+1);
         SendMessageW(combo,CB_GETLBTEXT,i,(LPARAM)tmp.data());
         if(!lstrcmpW(tmp.data(),L"-"))AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-        else AppendMenuW(menu,MF_STRING|(i==selected?MF_CHECKED:0),i+1,tmp.data());
+        else AppendMenuW(menu,MF_STRING|(i==selected?MF_CHECKED:0),i+1,property?annotationOption(tmp.data()):tmp.data());
     }
     auto r=WindowRect(combo);HWND parent=GetParent(combo);
     bool zoom=GetDlgCtrlID(combo)==IDC_DEFAULT_ZOOM && GetDlgItem(parent,IDC_DEFAULT_LAYOUT);
@@ -478,10 +569,18 @@ static void pickCombo(HWND combo){
         InsertMenuW(menu,3,MF_BYPOSITION|MF_STRING,n+1,ui("Custom &Zoom...","自定义缩放…","Custom zoom…"));
     }
     const wchar_t* title=GetDlgCtrlID(combo)==IDC_DEFAULT_LAYOUT?(ui("Default &Layout:","页面布局","Layout")):(ui("Zoom","缩放比例","Zoom"));
-    int id=runFlyout(nullptr,parent,menu,r.x,r.y+r.dy+DpiScale(combo,3),3,title,0,r.dx,r.dy);
+    if(control==annFilter)title=ui("Annotations","筛选标注","Filter annotations");
+    std::wstring label;
+    if(property){
+        wchar_t caption[256]{};
+        GetWindowTextW(GetDlgItem(parent,control-1),caption,dimof(caption));
+        label=annotationLabel(cleanLabel(caption));
+        title=label.c_str();
+    }
+    int id=runFlyout(nullptr,parent,menu,r.x,r.y+r.dy+DpiScale(combo,3),3,title,0,r.dx,r.dy,combo);
     DestroyMenu(menu);
     if(zoom&&id==n+1&&IsWindow(combo)){chooseZoom(combo);return;}
-    if(id>0&&IsWindow(combo)){
+    if(id>0&&id<=n&&id-1!=selected&&IsWindow(combo)){
         SendMessageW(combo,CB_SETCURSEL,id-1,0);
         SendMessageW(parent,WM_COMMAND,MAKEWPARAM(GetDlgCtrlID(combo),CBN_SELCHANGE),(LPARAM)combo);
         InvalidateRect(combo,nullptr,FALSE);

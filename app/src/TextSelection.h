@@ -7,7 +7,7 @@ struct DocumentTextCache {
     PageText* pagesText = nullptr;
     int debugSize = 0;
 
-    CRITICAL_SECTION access;
+    mutable CRITICAL_SECTION access;
 
     explicit DocumentTextCache(EngineBase* engine);
     ~DocumentTextCache();

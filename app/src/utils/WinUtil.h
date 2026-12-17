@@ -216,7 +216,7 @@ struct DoubleBuffer {
     HBITMAP doubleBuffer = nullptr;
     Rect rect{};
 
-    DoubleBuffer(HWND hwnd, Rect rect);
+    DoubleBuffer(HWND hwnd, Rect rect, bool memoryBitmap = false);
     DoubleBuffer(const DoubleBuffer&) = delete;
     DoubleBuffer& operator=(const DoubleBuffer&) = delete;
     ~DoubleBuffer();

@@ -19,7 +19,6 @@ struct Printer {
     char* name = nullptr;
     char* output = nullptr;
     DEVMODEW* devMode = nullptr;
-    PRINTER_INFO_2* info = nullptr;
 
     // number of paper sizes supported by the printer
     int nPaperSizes = 0;

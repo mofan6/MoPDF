@@ -49,64 +49,6 @@
 #define WM_APP_REPAINT_TOC (WM_APP + 1)
 #endif
 
-// set tooltip for this item but only if the text isn't fully shown
-// TODO: I might have lost something in translation
-static void TocCustomizeTooltip(TreeView::GetTooltipEvent* ev) {
-    auto treeView = ev->treeView;
-    auto tm = treeView->treeModel;
-    auto ti = ev->treeItem;
-    auto nm = ev->info;
-    TocItem* tocItem = (TocItem*)ti;
-    IPageDestination* link = tocItem->GetPageDestination();
-    if (!link) {
-        return;
-    }
-    char* path = PageDestGetValue(link);
-    if (!path) {
-        path = tocItem->title;
-    }
-    if (!path) {
-        return;
-    }
-    auto k = link->GetKind();
-    // TODO: TocItem from Chm contain other types
-    // we probably shouldn't set TocItem::dest there
-    if (k == kindDestinationScrollTo) {
-        return;
-    }
-    if (k == kindDestinationNone) {
-        return;
-    }
-
-    bool isOk = (k == kindDestinationLaunchURL) || (k == kindDestinationLaunchFile) ||
-                (k == kindDestinationLaunchEmbedded) || (k == kindDestinationMupdf) || (k = kindDestinationDjVu) ||
-                (k == kindDestinationAttachment);
-    ReportIf(!isOk);
-
-    str::Str infotip;
-
-    // Display the item's full label, if it's overlong
-    RECT rcLine, rcLabel;
-    treeView->GetItemRect(ev->treeItem, false, rcLine);
-    treeView->GetItemRect(ev->treeItem, true, rcLabel);
-
-    // TODO: this causes a duplicate. Not sure what changed
-    if (false && rcLine.right + 2 < rcLabel.right) {
-        char* currInfoTip = tm->Text(ti);
-        infotip.Append(currInfoTip);
-        infotip.Append("\r\n");
-    }
-
-    if (kindDestinationLaunchEmbedded == k || kindDestinationAttachment == k) {
-        TempStr tmp = str::FormatTemp(_TRA("Attachment: %s"), path);
-        infotip.Append(tmp);
-    } else {
-        infotip.Append(path);
-    }
-
-    str::BufSet(nm->pszText, nm->cchTextMax, infotip.Get());
-}
-
 #ifdef DISPLAY_TOC_PAGE_NUMBERS
 static void RelayoutTocItem(LPNMTVCUSTOMDRAW ntvcd) {
     // code inspired by http://www.codeguru.com/cpp/controls/treeview/multiview/article.php/c3985/
@@ -1015,6 +957,7 @@ void CreateToc(MainWindow* win) {
     args.parent = win->hwndTocBox;
     args.font = GetAppTreeFont();
     args.fullRowSelect = true;
+    args.tooltips = false;
     args.exStyle = 0;
     args.isRtl = IsUIRtl();
 
@@ -1022,7 +965,6 @@ void CreateToc(MainWindow* win) {
     treeView->onContextMenu = fn;
     treeView->onSelectionChanged = MkFunc1Void(TocTreeSelectionChanged);
     treeView->onKeyDown = MkFunc1Void(TocTreeKeyDown2);
-    treeView->onGetTooltip = MkFunc1Void(TocCustomizeTooltip);
     // treeView->onClick = TocTreeClick; // TODO: maybe not necessary
     // treeView->onChar = TocTreeCharHandler;
     // treeView->onMouseWheel = TocTreeMouseWheelHandler;

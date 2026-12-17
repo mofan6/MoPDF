@@ -13,6 +13,7 @@ struct Languages {
         InvalidateRect(list,nullptr,FALSE);
     }
     HoverTrack highlight;
+    Glide selection;
     void point(int i,bool reset=false){
         if(i<0||i>=count())i=-1;
         if(i==hover&&!reset)return;
@@ -22,7 +23,10 @@ struct Languages {
         if(highlight.running())animate(list,pulse);
         InvalidateRect(list,nullptr,FALSE);
     }
-    struct Row {std::wstring name,code;};
+    struct Row {
+        std::wstring name,code;
+        Spring tint{0,0,0,125};
+    };
     std::vector<Row> rows;
     std::vector<int> shown;
     int count()const{return (int)shown.size();}
@@ -30,20 +34,29 @@ struct Languages {
     int line()const{return rowHeight;}
     int visible()const{return std::max(1,ClientRect(list).dy/line());}
     int beyond()const{return std::max(0,count()-visible());}
-    ScrollSpan span()const{return ScrollSpan(ClientRect(list).dy,visible(),count(),first,scale(list));}
-    void dragTo(int y){scroll(px((float)(span().fraction(y,grab)*beyond())));}
-    void scroll(int pos){
+    ScrollSpan span()const{return ScrollSpan((float)ClientRect(list).dy,visible(),count(),first,scale(list));}
+    void dragTo(int y){scroll(px((float)(span().fraction((float)y,grab)*beyond())));}
+    void scroll(int pos,bool glide=false){
         int next=std::clamp(pos,0,beyond());
-        if(next!=first)point(-1,true);
+        if(next!=first){point(-1,true);glide=false;}
         first=next;
+        // As in the menu, retarget the live glide only within the same viewport.
+        if(selected>=0)selection.aim((selected-first)*line()/scale(list),!glide);
         InvalidateRect(list,nullptr,FALSE);
     }
     void choose(int i,bool center=false){
         if(i<0||i>=count())return;
+        if(!center&&i==selected&&i>=first&&i<first+visible())return;
+        bool instant=center||!motion();
+        bool glide=!instant&&selected>=first&&selected<first+visible();
+        if(selected>=0)rows[shown[selected]].tint.move(0,instant);
         selected=i;
-        SendMessageW(list,LB_SETCURSEL,shown[i],0);
-        scroll(center?i-visible()/2:std::clamp(first,i-visible()+1,i));
-        InvalidateRect(dialog,nullptr,FALSE);
+        rows[shown[i]].tint.move(1,instant);
+        // The footer only depends on the filter. Selection changes belong to the list.
+        if(SendMessageW(list,LB_GETCURSEL,0,0)!=shown[i])
+            SendMessageW(list,LB_SETCURSEL,shown[i],0);
+        scroll(center?i-visible()/2:std::clamp(first,i-visible()+1,i),glide);
+        if(!instant)animate(list,pulse);
     }
     void filter(){
         wchar_t query[160]{};
@@ -56,9 +69,10 @@ struct Languages {
         int next=0;
         // The native model keeps its original language indices. Search only
         // changes the visible rows, never the identity submitted on OK.
-        shown.clear();point(-1,true);first=0;
+        shown.clear();point(-1,true);first=0;selection={};
         for(int i=0;i<(int)rows.size();i++){
             auto& row=rows[i];
+            row.tint.move(0,true);
             if(!contains(row.name)&&!contains(row.code))continue;
             if(i==keep)next=(int)shown.size();
             shown.push_back(i);
@@ -101,22 +115,41 @@ struct Languages {
             return;
         }
         float step=line()/s;
-        highlight.position.advance(nowMs());
+        double now=nowMs();
+        highlight.position.advance(now);
+        selection.advance(now);
         float t=highlight.opacity.val();
         if(t>0)box(g,1,highlight.position.value+1,W-11,step-2,10,violet(px(24*t)));
-        for(int k=0;k<visible()&&first+k<count();k++){
-            int i=first+k;auto& row=rows[shown[i]];float y=k*step,cy=y+step*.5f;
-            bool on=i==selected;
-            if(on)box(g,1,y+1,W-11,step-2,10,active(),
-                    on&&GetFocus()==list?violet(115):ink(0,0));
-            box(g,11,cy-11,42,22,7,on?ink(colors().button):ink(colors().tile,192),on?ink(0,0):rule());
-            text(g,row.code.c_str(),11,cy-11,42,22,row.code.size()>4?10:11,on?ink(0xffffff):low(),false,true);
-            text(g,row.name.c_str(),65,y,W-115,step,13,on?violet():fg());
-            if(on)symbol(g,0xe73e,W-29,cy,15,violet());
+        int n=std::min(visible(),count()-first);
+        if(selected>=first&&selected<first+n){
+            float y=std::clamp(selection.value,0.f,(n-1)*step);
+            float stretch=std::min(1.f,fabsf(selection.speed)/800.f);
+            box(g,1+stretch,y+1-.5f*stretch,W-11-2*stretch,step-2+stretch,10,active(),
+                GetFocus()==list?violet(115):ink(0,0));
+            symbol(g,0xe73e,W-29,y+step*.5f,15,violet());
+        }
+        for(int k=0;k<n;k++){
+            auto& row=rows[shown[first+k]];
+            float y=k*step,cy=y+step*.5f,amount=row.tint.val();
+            auto badge=[&](bool on){
+                box(g,11,cy-11,42,22,7,on?ink(colors().button):ink(colors().tile,192),on?ink(0,0):rule());
+                text(g,row.code.c_str(),11,cy-11,42,22,row.code.size()>4?10.f:11.f,on?ink(0xffffff):low(),false,true);
+            };
+            // Reveal the glyph and its background together to preserve contrast.
+            if(amount<=0||amount>=1)badge(amount>=1);
+            else{
+                badge(false);
+                auto clip=g.Save();
+                g.SetClip(gp::RectF(10,cy-12,44*amount,24),gp::CombineModeIntersect);
+                badge(true);
+                g.Restore(clip);
+            }
+            text(g,row.name.c_str(),65,y,W-115,step,13,ink(blend(colors().fg,colors().accent,px(255*amount))));
         }
         if(beyond())rail.draw(g,ScrollSpan(H,visible(),count(),first),W-5,0,1,true,true);
     }
     static LRESULT CALLBACK queryProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data){
+        if(m==WM_CONTEXTMENU&&editMenu(h,l))return 0;
         auto a=(Languages*)data;
         if(m==WM_KEYDOWN&&(w==VK_DOWN||w==VK_UP||w==VK_NEXT||w==VK_PRIOR))
             return SendMessageW(a->list,m,w,l);
@@ -136,7 +169,15 @@ struct Languages {
             case WM_GETDLGCODE:return DLGC_WANTARROWS|DLGC_WANTCHARS;
             case WM_PAINT:case WM_PRINTCLIENT:
                 return render(h,m,w,[&](G& g,float W,float H,float s){a->paint(g,W,H,s);});
-            case WM_SETFOCUS:case WM_KILLFOCUS:InvalidateRect(h,nullptr,FALSE);break;
+            case LB_SETCURSEL:case WM_SETFOCUS:case WM_KILLFOCUS:{
+                // LISTBOX can paint its unfiltered rows directly, outside WM_PAINT.
+                // Keep its selection and focus notifications, then paint our buffer once.
+                DefSubclassProc(h,WM_SETREDRAW,FALSE,0);
+                LRESULT result=DefSubclassProc(h,m,w,l);
+                DefSubclassProc(h,WM_SETREDRAW,TRUE,0);
+                InvalidateRect(h,nullptr,FALSE);
+                return result;
+            }
             case WM_KEYDOWN:{
                 int index=a->selected;
                 if(w==VK_UP)--index;
@@ -169,8 +210,11 @@ struct Languages {
             case WM_MOUSELEAVE:a->point(-1);a->overRail(false);return 0;
             case WM_TIMER:
                 if(w==pulse){
-                    a->highlight.position.advance(nowMs());
-                    if(!a->highlight.running()&&!a->rail.running())stop(h,pulse);
+                    double now=nowMs();
+                    a->highlight.position.advance(now);
+                    a->selection.advance(now);
+                    if(!a->highlight.running()&&!a->selection.moving&&!a->rail.running()&&
+                       (a->selected<0||!a->rows[a->shown[a->selected]].tint.running()))stop(h,pulse);
                     InvalidateRect(h,nullptr,FALSE);return 0;
                 }
                 break;
@@ -189,7 +233,7 @@ struct Languages {
                 SetFocus(h);
                 if(bar){
                     a->point(-1,true);
-                    a->grab=a->span().grip(y);a->overRail(true);
+                    a->grab=a->span().grip((float)y);a->overRail(true);
                     SetCapture(h);a->dragTo(y);return 0;
                 }
                 if(k>=0&&k<a->count()){

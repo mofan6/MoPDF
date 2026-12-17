@@ -78,7 +78,7 @@ struct SidebarDrag {
             if (!strip.buffer.dc) {
                 ScrollRange range;
                 ScrollInk rest;
-                C bg = ink(blend(colors().tile, colors().panel, 132));
+                C bg = ink(outlineBackground());
                 if (!range.read(h, SB_VERT, dpi, nullptr, true) ||
                     !strip.render(rail, pos.dy, true, range, rest, bg)) return false;
             }
@@ -102,7 +102,7 @@ struct SidebarDrag {
             SetDCBrushColor(dst, color);
             FillRect(dst, &area, GetStockBrush(DC_BRUSH));
         };
-        fill({0, 0, x, frame.h}, ThemeControlBackgroundColor());
+        fill({0, 0, x, frame.h}, ink(outlineBackground()).ToCOLORREF());
         // Use the reader's existing page, never a screen capture. Preserve
         // native pixel size at fixed zoom and anchor the document rail.
         int dw = view.dx, dh = view.dy;

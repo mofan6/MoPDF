@@ -34,8 +34,7 @@ DocumentTextCache::DocumentTextCache(EngineBase* engine) : engine(engine) {
 DocumentTextCache::~DocumentTextCache() {
     EnterCriticalSection(&access);
 
-    int n = engine->PageCount();
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < nPages; i++) {
         PageText* pageText = &pagesText[i];
         free(pageText->coords);
         free(pageText->text);
@@ -46,13 +45,19 @@ DocumentTextCache::~DocumentTextCache() {
 }
 
 bool DocumentTextCache::HasTextForPage(int pageNo) const {
-    ReportIf(pageNo < 1 || pageNo > nPages);
-    PageText* pageText = &pagesText[pageNo - 1];
-    return pageText->text != nullptr;
+    // Mouse hit-testing should not wait for extraction on a different page.
+    if (pageNo < 1 || pageNo > nPages || !TryEnterCriticalSection(&access)) return false;
+    bool cached = pagesText[pageNo - 1].text != nullptr;
+    LeaveCriticalSection(&access);
+    return cached;
 }
 
 const WCHAR* DocumentTextCache::GetTextForPage(int pageNo, int* lenOut, Rect** coordsOut) {
-    ReportIf(pageNo < 1 || pageNo > nPages);
+    if (pageNo < 1 || pageNo > nPages) {
+        if (lenOut) *lenOut = 0;
+        if (coordsOut) *coordsOut = nullptr;
+        return L"";
+    }
 
     ScopedCritSec scope(&access);
     PageText* pageText = &pagesText[pageNo - 1];
@@ -97,7 +102,7 @@ static int FindClosestGlyph(TextSelection* ts, int pageNo, double x, double y) {
     int textLen;
     Rect* coords;
     ts->textCache->GetTextForPage(pageNo, &textLen, &coords);
-    PointF pt = PointF(x, y);
+    PointF pt((float)x, (float)y);
 
     unsigned int maxDist = UINT_MAX;
     Point pti = ToPoint(pt);
@@ -209,7 +214,7 @@ bool TextSelection::IsOverGlyph(int pageNo, double x, double y) {
     textCache->GetTextForPage(pageNo, &textLen, &coords);
 
     int glyphIx = FindClosestGlyph(this, pageNo, x, y);
-    Point pt = ToPoint(PointF(x, y));
+    Point pt = ToPoint(PointF((float)x, (float)y));
     // when over the right half of a glyph, FindClosestGlyph returns the
     // index of the next glyph, in which case glyphIx must be decremented
     if (glyphIx == textLen || !coords[glyphIx].Contains(pt)) {
@@ -253,12 +258,8 @@ void TextSelection::SelectUpTo(int pageNo, int glyphIx) {
     }
 
     result.len = 0;
-    int fromPage = std::min(startPage, endPage), toPage = std::max(startPage, endPage);
-    int fromGlyph = (fromPage == endPage ? endGlyph : startGlyph);
-    int toGlyph = (fromPage == endPage ? startGlyph : endGlyph);
-    if (fromPage == toPage && fromGlyph > toGlyph) {
-        std::swap(fromGlyph, toGlyph);
-    }
+    int fromPage, fromGlyph, toPage, toGlyph;
+    GetGlyphRange(&fromPage, &fromGlyph, &toPage, &toGlyph);
 
     for (int page = fromPage; page <= toPage; page++) {
         int textLen;

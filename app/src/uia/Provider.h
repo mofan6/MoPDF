@@ -6,6 +6,8 @@ const int MOPDF_UIA_DOCUMENT_RUNTIME_ID = 2;
 
 #define MOPDF_UIA_PAGE_RUNTIME_ID(X) (100 + (X))
 
+HRESULT CreateChildRuntimeId(HWND canvas, LONG child, SAFEARRAY** result);
+
 struct DisplayModel;
 class MoPDFUIAutomationStartPageProvider;
 class MoPDFUIAutomationDocumentProvider;

@@ -544,8 +544,6 @@ LRESULT TabsCtrl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_SIZE:
-            delete stripBuffer;
-            stripBuffer = nullptr;
             LayoutTabs();
             break;
 
@@ -671,10 +669,14 @@ LRESULT TabsCtrl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC hdc = BeginPaint(hwnd, &ps);
             Rect size = ClientRect(hwnd);
             if (!size.IsEmpty()) {
-                if (!stripBuffer) stripBuffer = new Bitmap(size.dx, size.dy, PixelFormat32bppPARGB);
+                if (!stripBuffer || (int)stripBuffer->GetWidth() < size.dx || (int)stripBuffer->GetHeight() != size.dy) {
+                    delete stripBuffer;
+                    stripBuffer = new Bitmap((size.dx + 255) & ~255, size.dy, PixelFormat32bppPARGB);
+                }
                 Paint(hdc, ClientRECT(hwnd));
                 Graphics output(hdc);
-                output.DrawImage(stripBuffer, 0, 0, size.dx, size.dy);
+                Gdiplus::Rect area(0, 0, size.dx, size.dy);
+                output.DrawImage(stripBuffer, area, 0, 0, size.dx, size.dy, UnitPixel);
             }
             EndPaint(hwnd, &ps);
             return 0;

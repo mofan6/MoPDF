@@ -1,6 +1,6 @@
 # MoPDF 使用手册
 
-[返回首页](../README.md)　·　[下载最新版](https://github.com/mofan6/MoPDF/releases/latest)　·　[离线 PDF](../app/docs/MoPDF-Guide.pdf)
+[返回首页](../README.md)　·　[下载 1.2.0](https://github.com/mofan6/MoPDF/releases/tag/v1.2.0)　·　[离线 PDF](../app/docs/MoPDF-Guide.pdf)
 
 ## 安装或直接运行
 
@@ -40,7 +40,9 @@
 
 ## 帮助与更新
 
-从左上角的四格按钮打开“帮助”。
+MoPDF 每次启动时会在后台检查 GitHub 上的最新正式版。只有发现新版才会弹窗。点“前往更新”打开对应版本的发布页，或点“稍后”继续阅读。已是最新版或暂时无法联网时，启动检查不会显示提示。
+
+要主动检查更新，从左上角的四格按钮打开“帮助”。手动检查时会显示进度和结果。
 
 | 菜单 | 用途 |
 | --- | --- |
@@ -49,4 +51,4 @@
 | 访问网站 | 打开 [MoPDF 项目主页](https://github.com/mofan6/MoPDF)。 |
 | 关于 | 查看版本号、处理器架构、阅读指南、快捷键和开源许可。 |
 
-离线时可以在“关于”里打开内置指南。如果无法检查更新，可在联网后访问 [正式版下载页](https://github.com/mofan6/MoPDF/releases/latest)。安装版按原架构运行新版安装程序，便携版先退出程序，再替换 `MoPDF.exe`，保留已有的设置文件。
+离线时可以在“关于”里打开内置指南。如果无法检查更新，可在联网后访问 [正式版下载页](https://github.com/mofan6/MoPDF/releases/tag/v1.2.0)。安装版按原架构运行新版安装程序，便携版先退出程序，再替换 `MoPDF.exe`，保留已有的设置文件。

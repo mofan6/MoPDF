@@ -2542,6 +2542,10 @@ ContinueOpenWindow:
 
     StartDeleteStaleFiles();
 
+    // One background request per interactive startup, including restored sessions.
+    if (!gPluginMode && !flags.stressTestPath) {
+        StartAsyncUpdateCheck(win, UpdateCheck::Automatic);
+    }
     exitCode = RunMessageLoop();
     SafeCloseHandle(&hMutex);
     CleanUpThumbnailCache();

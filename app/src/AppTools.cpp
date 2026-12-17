@@ -10,6 +10,7 @@
 #include "utils/WinUtil.h"
 #include "utils/CryptoUtil.h"
 #include "utils/ScopedWin.h"
+#include "utils/Dpi.h"
 
 #include "wingui/UIModels.h"
 #include "wingui/Layout.h"
@@ -512,9 +513,12 @@ Rect GetDefaultWindowPos() {
     SystemParametersInfo(SPI_GETWORKAREA, 0, &workArea, 0);
     Rect work = ToRect(workArea);
 
+    // Allow for the invisible resize margins around a roughly 768 x 624 DIP window.
+    int dx = 780, dy = 630;
+    DpiScale(nullptr, dx, dy);
     Rect r = work;
-    r.dy = std::min(work.dy, std::max(560, int(work.dy * .84)));
-    r.dx = std::min(int(work.dx * .92), int(r.dy * 1.42));
+    r.dx = std::min(work.dx, dx);
+    r.dy = std::min(work.dy, dy);
     r.x = work.x + (work.dx - r.dx) / 2;
     r.y = work.y + (work.dy - r.dy) / 2;
 

@@ -21,12 +21,6 @@ static double nowMs(){
     static const double unit=[](){LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return 1000.0/f.QuadPart;}();
     LARGE_INTEGER tick{};QueryPerformanceCounter(&tick);return tick.QuadPart*unit;
 }
-bool motion(){
-    BOOL b=TRUE;HIGHCONTRASTW high{sizeof(high)};
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&b,0);
-    SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(high),&high,0);
-    return b&&!(high.dwFlags&HCF_HIGHCONTRASTON);
-}
 void captionMark(HDC dc,int x,int y,int edge){
     G g(dc);g.SetPageUnit(gp::UnitPixel);g.SetSmoothingMode(gp::SmoothingModeAntiAlias);monogram(g,(float)x,(float)y,(float)edge);
 }
@@ -244,6 +238,30 @@ template<size_t N>struct HoverItems {
     }
     HoverItems(){for(auto& a:items)a.duration=135;}
 };
+// Both ends are row offsets. Drawing adds the resting height after interpolation.
+struct BookmarkBar {
+    struct Span {float top,bottom;};
+    Span from{};
+    float target=0;
+    double start=0;
+    static constexpr double duration=320;
+    bool running(double now)const{return start&&now-start<duration;}
+    Span at(double now)const{
+        if(!running(now))return {target,target};
+        // FlClash v0.8.99 sidebar timing: reach in 60%, release after 35%.
+        double t=(now-start)/duration;
+        float lead=cubicEase(t/.60,.215,.61,.355,1);
+        float trail=cubicEase((t-.35)/.65,.645,.045,.355,1);
+        // On a reversal inside the stretched span both ends can retract immediately.
+        return {from.top+(target-from.top)*(target>from.bottom?trail:lead),
+                from.bottom+(target-from.bottom)*(target<from.top?trail:lead)};
+    }
+    void move(float y,bool stretch,double now){
+        from=stretch?at(now):Span{y,y};
+        target=y;
+        start=stretch?now:0;
+    }
+};
 struct Surface {
     HDC dc=nullptr;HBITMAP bmp=nullptr;HGDIOBJ prev=nullptr;DWORD* bits=nullptr;int w=0,h=0;
     gp::Bitmap* baked=nullptr;
@@ -254,7 +272,7 @@ struct Surface {
     void reset(){
         delete baked;baked=nullptr;
         if(dc){SelectObject(dc,prev);DeleteDC(dc);} if(bmp)DeleteObject(bmp);
-        bmp=nullptr;dc=nullptr;bits=nullptr;
+        bmp=nullptr;dc=nullptr;bits=nullptr;prev=nullptr;blendedWith=nullptr;
     }
     bool init(int width,int height){
         reset(); w=width;h=height;
@@ -263,7 +281,9 @@ struct Surface {
         i.biPlanes=1;i.biBitCount=32;
         dc=CreateCompatibleDC(nullptr);bmp=CreateDIBSection(dc,&b,DIB_RGB_COLORS,(void**)&bits,nullptr,0);
         if(!dc||!bmp||!bits){reset();return false;}
-        prev=SelectObject(dc,bmp);return true;
+        prev=SelectObject(dc,bmp);
+        if(!prev){reset();return false;}
+        return true;
     }
     bool snapshot(HWND owner){
         if(!owner||IsIconic(owner)||!IsWindowVisible(owner))return false;
@@ -406,6 +426,15 @@ struct Surface {
         g.DrawImage(baked,dx,dy,w0,h0);g.Restore(state);
     }
 };
+// Home hover painting runs synchronously on the UI thread. Share the
+// temporary DIB across links and windows without holding any window DC.
+HDC homeTile(int width,int height){
+    static Surface tile;
+    if(!tile.dc||tile.w<width||tile.h<height){
+        if(!tile.init(std::max(width,tile.w),std::max(height,tile.h)))return nullptr;
+    }
+    return tile.dc;
+}
 static HWND surfaceWnd(HWND owner,const wchar_t* type,WNDPROC p,void* arg,int x,int y,int w,int h,DWORD ex){
     WNDCLASSEXW wc{sizeof(wc)};wc.hInstance=GetModuleHandleW(nullptr);
     wc.style=0;wc.lpfnWndProc=p;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=type;
@@ -422,7 +451,9 @@ namespace Mo {static Surface* retainedFrame(HWND);}
 #include "MoTransition.inl"
 #include "MoScroll.inl"
 #include "MoDock.inl"
+#include "MoAnnot.inl"
 #include "MoPanels.inl"
+#include "MoPen.inl"
 #include "MoSidebarDrag.inl"
 #include "MoGlass.inl"
 #include "MoSettings.inl"

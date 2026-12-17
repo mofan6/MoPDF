@@ -252,8 +252,12 @@ SizeF DisplayModel::PageSizeAfterRotation(int pageNo, bool fitToContent) const {
         }
     }
 
-    RectF box = fitToContent ? pageInfo->contentBox : pageInfo->page;
-    return engine->Transform(box, pageNo, 1.0, rotation).Size();
+    if (fitToContent) return engine->Transform(pageInfo->contentBox, pageNo, 1.0, rotation).Size();
+    if (pageInfo->sizeRotation != rotation || pageInfo->rotatedSize.dx <= 0) {
+        pageInfo->rotatedSize = engine->Transform(pageInfo->page, pageNo, 1.0, rotation).Size();
+        pageInfo->sizeRotation = rotation;
+    }
+    return pageInfo->rotatedSize;
 }
 
 /* given 'columns' and an absolute 'pageNo', return the number of the first
@@ -313,7 +317,7 @@ DisplayModel::DisplayModel(EngineBase* engine, DocControllerCallback* cb) : DocC
 
 DisplayModel::~DisplayModel() {
     logf("~DisplayModel: 0x%p\n", this);
-    pauseRendering = true;
+    AtomicBoolSet(&pauseRendering, true);
     if (cb) {
         cb->CleanUp(this);
     }
@@ -386,9 +390,9 @@ void DisplayModel::BuildPagesInfo() {
     RectF defaultRect;
     float fileDPI = engine->GetFileDPI();
     if (0 == GetMeasurementSystem()) {
-        defaultRect = RectF(0, 0, 21.0 / 2.54 * fileDPI, 29.7 / 2.54 * fileDPI);
+        defaultRect = RectF(0, 0, 210.f / 25.4f * fileDPI, 297.f / 25.4f * fileDPI);
     } else {
-        defaultRect = RectF(0, 0, 8.5 * fileDPI, 11 * fileDPI);
+        defaultRect = RectF(0, 0, 8.5f * fileDPI, 11 * fileDPI);
     }
 
     int columns = ColumnsFromDisplayMode(displayMode);
@@ -515,7 +519,7 @@ float DisplayModel::ZoomRealFromVirtualForPage(float zoomVirtual, int pageNo) co
     } else {
         row = PageSizeAfterRotation(pageNo, fitToContent);
         row.dx *= columns;
-        row.dx += (double)pageSpacing.dx * (double)(columns - 1);
+        row.dx += (float)pageSpacing.dx * (columns - 1);
     }
 
     ReportIf(RectF(PointF(), row).IsEmpty());
@@ -1013,8 +1017,8 @@ Point DisplayModel::CvtToScreen(int pageNo, PointF pt) {
     PointF p = engine->Transform(pt, pageNo, zoom, rotation);
     // don't add the full 0.5 for rounding to account for precision errors
     Rect r = pageInfo->pageOnScreen;
-    p.x += 0.499 + r.x;
-    p.y += 0.499 + r.y;
+    p.x = (float)(p.x + 0.499 + r.x);
+    p.y = (float)(p.y + 0.499 + r.y);
 
     return ToPoint(p);
 }
@@ -1038,7 +1042,7 @@ PointF DisplayModel::CvtFromScreen(Point pt, int pageNo) {
 
     // don't add the full 0.5 for rounding to account for precision errors
     Rect r = pageInfo->pageOnScreen;
-    PointF p = PointF(pt.x - 0.499 - r.x, pt.y - 0.499 - r.y);
+    PointF p((float)(pt.x - 0.499 - r.x), (float)(pt.y - 0.499 - r.y));
 
     float zoom = getZoomSafe(this, pageNo, pageInfo);
     return engine->Transform(p, pageNo, zoom, rotation, true);
@@ -1149,12 +1153,20 @@ void DisplayModel::RenderVisibleParts() {
 }
 
 void DisplayModel::SetViewPortSize(Size newViewPortSize) {
+    UpdateViewPortSize(newViewPortSize, false);
+}
+
+void DisplayModel::UpdateViewPortSize(Size newViewPortSize, bool preview) {
+    if (preview && totalViewPortSize == newViewPortSize) return;
     ScrollState ss;
 
     bool isDocReady = ValidPageNo(startPage) && zoomReal != 0;
     if (isDocReady) {
-        ss = GetScrollState();
+        // Reuse the original document coordinates, including on the last
+        // frame. Converting rounded pixels back and forth would slowly drift.
+        ss = IsResizePreview() ? resizeAnchor : GetScrollState();
     }
+    resizeAnchor = preview ? ss : ScrollState{};
 
     totalViewPortSize = newViewPortSize;
     Relayout(zoomVirtual, rotation);
@@ -1162,9 +1174,9 @@ void DisplayModel::SetViewPortSize(Size newViewPortSize) {
     if (isDocReady) {
         // when fitting to content, let GoToPage do the necessary scrolling
         if (zoomVirtual != kZoomFitContent) {
-            SetScrollState(ss);
+            SetScrollState(ss, preview);
         } else {
-            GoToPage(ss.page, 0);
+            GoToPage(ss.page, 0, false, -1, preview);
         }
     } else {
         RecalcVisibleParts();
@@ -1202,7 +1214,7 @@ Point DisplayModel::GetContentStart(int pageNo) const {
 }
 
 // TODO: what's GoToPage supposed to do for Facing at 400% zoom?
-void DisplayModel::GoToPage(int pageNo, int scrollY, bool addNavPt, int scrollX) {
+void DisplayModel::GoToPage(int pageNo, int scrollY, bool addNavPt, int scrollX, bool preview) {
     if (!ValidPageNo(pageNo)) {
         logf("DisplayModel::GoToPage: invalid pageNo: %d, nPages: %d\n", pageNo, engine->PageCount());
         ReportIf(true);
@@ -1225,7 +1237,7 @@ void DisplayModel::GoToPage(int pageNo, int scrollY, bool addNavPt, int scrollX)
     if (!IsContinuous(GetDisplayMode())) {
         /* in single page mode going to another page involves recalculating
            the size of canvas */
-        ChangeStartPage(pageNo);
+        if (!preview || startPage != pageNo) ChangeStartPage(pageNo);
     } else if (kZoomFitContent == zoomVirtual) {
         // make sure that CalcZoomReal uses the correct page to calculate
         // the zoom level for (visibility will be recalculated below anyway)
@@ -1280,6 +1292,7 @@ void DisplayModel::GoToPage(int pageNo, int scrollY, bool addNavPt, int scrollX)
     viewPort.y = limitValue(viewPort.y, 0, canvasSize.dy - viewPort.dy);
 
     RecalcVisibleParts();
+    if (preview) return; // WM_PAINT uses cached pages. Commit and notify once at rest.
     RenderVisibleParts();
     cb->PageNoChanged(this, pageNo);
     RepaintDisplay();
@@ -1850,12 +1863,12 @@ ScrollState DisplayModel::GetScrollState() {
     return state;
 }
 
-void DisplayModel::SetScrollState(const ScrollState& state) {
+void DisplayModel::SetScrollState(const ScrollState& state, bool preview) {
     if (gLogScrollState) {
         logf("SetScrollState: page: %d, pos: %d,%d\n", state.page, (int)state.x, (int)state.y);
     }
     // must have both GoToPage() calls
-    GoToPage(state.page, false);
+    GoToPage(state.page, 0, false, -1, preview);
     // Bail out, if the page wasn't scrolled
     if (state.x < 0 && state.y < 0) {
         if (gLogScrollState) {
@@ -1864,7 +1877,7 @@ void DisplayModel::SetScrollState(const ScrollState& state) {
         return;
     }
 
-    PointF newPtD(std::max(state.x, (double)0), std::max(state.y, (double)0));
+    PointF newPtD((float)std::max(state.x, 0.), (float)std::max(state.y, 0.));
     Point newPt = CvtToScreen(state.page, newPtD);
     if (gLogScrollState) {
         logf("  newPtD: %d,%d\n", (int)newPtD.x, (int)newPtD.y);
@@ -1886,7 +1899,7 @@ void DisplayModel::SetScrollState(const ScrollState& state) {
     if (gLogScrollState) {
         logf("  newPt:  %d,%d\n", newPt.x, newPt.y);
     }
-    GoToPage(state.page, newPt.y, false, newPt.x);
+    GoToPage(state.page, newPt.y, false, newPt.x, preview);
 }
 
 // don't remember more than "enough" history entries (same number as Firefox uses)

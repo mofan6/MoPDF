@@ -21,6 +21,7 @@ extern "C" {
 #include "Commands.h"
 
 #include "utils/Log.h"
+#include "MoInkEngine.h"
 
 /*
 Vec<RectF> GetQuadPointsAsRect(Annotation*);
@@ -174,37 +175,114 @@ RectF GetRect(Annotation* annot) {
     return annot->bounds;
 }
 
+// Rasterize only the annotation, once per gesture. Keep the alpha channel so
+// the page below remains visible even when moving a very large outline.
+RenderedBitmap* MakeAnnotationPreview(Annotation* annot, float zoom, int rotation) {
+    auto e = annot->engine;
+    auto ctx = e->Ctx();
+    ScopedCritSec guard(e->ctxAccess);
+    float extent = std::max(annot->bounds.dx, annot->bounds.dy);
+    if (!annot->pdfannot || !(extent > 0 && zoom > 0)) return nullptr;
+    float scale = std::min(zoom, 1536.f / extent);
+    auto ctm = fz_pre_scale(fz_rotate((float)rotation), scale, scale);
+    fz_pixmap* pixmap = nullptr;
+    RenderedBitmap* bitmap = nullptr;
+    fz_var(pixmap);
+    fz_try(ctx) {
+        pixmap = pdf_new_pixmap_from_annot(ctx, annot->pdfannot, ctm, fz_device_bgr(ctx), nullptr, 1);
+        bitmap = NewRenderedFzPixmap(ctx, pixmap);
+    }
+    fz_always(ctx) { fz_drop_pixmap(ctx, pixmap); }
+    fz_catch(ctx) { fz_report_error(ctx); return nullptr; }
+    return bitmap;
+}
+
+// InkList, L and Vertices own the geometry. Their PDF Rect also includes
+// stroke padding and arrowheads, which must not scale with the path.
+static void TransformMarkPath(std::vector<fz_point>& points, RectF old, RectF target) {
+    auto lo = points.front(), hi = lo;
+    for (auto p : points) {
+        lo.x = std::min(lo.x, p.x); hi.x = std::max(hi.x, p.x);
+        lo.y = std::min(lo.y, p.y); hi.y = std::max(hi.y, p.y);
+    }
+    auto map = [](float v, float start, float end, float shift, float growth) {
+        float length = end - start;
+        if (growth == 0) return v + shift;
+        if (length < .001f) return v + shift + growth * .5f;
+        float size = std::max(std::min(1.f, length), length + growth);
+        if (fabsf(shift + growth) < .001f) shift = length - size;
+        return start + shift + (v - start) * size / length;
+    };
+    for (auto& p : points) {
+        p.x = map(p.x, lo.x, hi.x, target.x - old.x, target.dx - old.dx);
+        p.y = map(p.y, lo.y, hi.y, target.y - old.y, target.dy - old.dy);
+    }
+}
+
 void SetRect(Annotation* annot, RectF r) {
+    if (!CanEditAnnotation(annot)) return;
+    AnnotationEdit edit(annot, MarkField::Position);
     EngineMupdf* e = annot->engine;
     auto a = annot->pdfannot;
     bool failed = false;
     {
         auto ctx = e->Ctx();
         ScopedCritSec cs(e->ctxAccess);
-        fz_rect rc = ToFzRect(r);
+        std::vector<fz_point> points;
+        std::vector<int> counts;
+        auto type = annot->type;
+        auto old = annot->bounds;
         fz_try(ctx) {
-            if (annot->type == AnnotationType::Line) {
-                // line annotation doesn't have a rect but a line position
-                // TODO: not sure this is the right place for this
-                fz_point p1 = {rc.x0, rc.y0}, p2 = {rc.x1, rc.y1};
-                pdf_set_annot_line(ctx, a, p1, p2);
+            if (type == AnnotationType::Line || type == AnnotationType::Ink ||
+                type == AnnotationType::PolyLine || type == AnnotationType::Polygon) {
+                if (type == AnnotationType::Line) {
+                    points.resize(2);
+                    pdf_annot_line(ctx, a, &points[0], &points[1]);
+                } else if (type == AnnotationType::Ink) {
+                    int n = pdf_annot_ink_list_count(ctx, a);
+                    for (int i = 0; i < n; ++i) {
+                        int count = pdf_annot_ink_list_stroke_count(ctx, a, i);
+                        counts.push_back(count);
+                        for (int j = 0; j < count; ++j)
+                            points.push_back(pdf_annot_ink_list_stroke_vertex(ctx, a, i, j));
+                    }
+                } else {
+                    int n = pdf_annot_vertex_count(ctx, a);
+                    for (int i = 0; i < n; ++i) points.push_back(pdf_annot_vertex(ctx, a, i));
+                }
+                if (points.empty()) fz_throw(ctx, FZ_ERROR_FORMAT, "Empty annotation path");
+                TransformMarkPath(points, old, r);
+                if (type == AnnotationType::Line)
+                    pdf_set_annot_line(ctx, a, points[0], points[1]);
+                else if (type == AnnotationType::Ink)
+                    pdf_set_annot_ink_list(ctx, a, (int)counts.size(), counts.data(), points.data());
+                else
+                    pdf_set_annot_vertices(ctx, a, (int)points.size(), points.data());
             } else {
+                // MuPDF's setter takes the design rectangle without the border.
+                auto rc = pdf_annot_rect(ctx, a);
+                rc.x0 += r.x - old.x;
+                rc.y0 += r.y - old.y;
+                rc.x1 += r.x - old.x + r.dx - old.dx;
+                rc.y1 += r.y - old.y + r.dy - old.dy;
+                rc.x1 = std::max(rc.x0 + 1.f, rc.x1);
+                rc.y1 = std::max(rc.y0 + 1.f, rc.y1);
                 pdf_set_annot_rect(ctx, a, rc);
             }
-            pdf_update_annot(ctx, a);
+            RefreshAnnotationAppearance(ctx, a);
         }
         fz_catch(ctx) {
             fz_report_error(ctx);
             // can happen for non-moveable annotations
             failed = true;
-            logf("SetRect(): pdf_set_annot_rect() or pdf_update_annot() failed\n");
+            logf("SetRect(): failed to update annotation geometry\n");
         }
     }
     ReportIf(failed);
     if (failed) {
         return;
     }
-    annot->bounds = r;
+    annot->bounds = GetBounds(annot);
     // must be called outside ctxAccess to avoid deadlock with pagesAccess
     MarkNotificationAsModified(e, annot);
 }
@@ -253,85 +331,13 @@ static bool IsValidQuadding(int i) {
 
 // return true if changed
 bool SetQuadding(Annotation* annot, int newQuadding) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        ReportIf(!IsValidQuadding(newQuadding));
-        bool didChange = Quadding(annot) != newQuadding;
-        if (!didChange) {
-            return false;
-        }
-        fz_try(ctx) {
-            pdf_set_annot_quadding(ctx, a, newQuadding);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-            logf("SetQuadding(): pdf_set_annot_quadding or pdf_update_annot() failed\n");
-        }
-    }
-    MarkNotificationAsModified(e, annot);
-    return true;
+    if (!IsValidQuadding(newQuadding)) return false;
+    return ChangeAnnotation(annot, MarkField::Alignment, [&](fz_context* ctx, pdf_annot* a) {
+        if (pdf_annot_quadding(ctx, a) == newQuadding) return false;
+        pdf_set_annot_quadding(ctx, a, newQuadding);
+        return true;
+    });
 }
-
-void SetQuadPointsAsRect(Annotation* annot, const Vec<RectF>& rects) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        fz_quad quads[512];
-        int n = rects.Size();
-        if (n == 0) {
-            return;
-        }
-        constexpr int kMaxQuads = (int)dimof(quads);
-        for (int i = 0; i < n && i < kMaxQuads; i++) {
-            RectF rect = rects[i];
-            fz_rect r = ToFzRect(rect);
-            fz_quad q = fz_quad_from_rect(r);
-            quads[i] = q;
-        }
-        fz_try(ctx) {
-            pdf_clear_annot_quad_points(ctx, a);
-            pdf_set_annot_quad_points(ctx, a, n, quads);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-            logf("SetQuadPointsAsRect(): mupdf calls failed\n");
-        }
-    }
-    MarkNotificationAsModified(e, annot);
-}
-
-/*
-Vec<RectF> GetQuadPointsAsRect(Annotation* annot) {
-    EngineMupdf* e = annot->engine;
-    auto ctx = e->Ctx();
-    auto pdf = annot->pdf;
-    ScopedCritSec cs(e->ctxAccess);
-    Vec<RectF> res;
-    int n = pdf_annot_quad_point_count(ctx, annot->pdfannot);
-    for (int i = 0; i < n; i++) {
-        fz_quad q{};
-        fz_rect r{};
-        fz_try(ctx)
-        {
-            q = pdf_annot_quad_point(ctx, annot->pdfannot, i);
-            r = fz_rect_from_quad(q);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-        RectF rect = ToRectF(r);
-        res.Append(rect);
-    }
-    return res;
-}
-*/
 
 TempStr Contents(Annotation* annot) {
     EngineMupdf* e = annot->engine;
@@ -351,63 +357,11 @@ TempStr Contents(Annotation* annot) {
 }
 
 bool SetContents(Annotation* annot, const char* sv) {
-    ReportIf(!annot);
-    if (!annot) {
-        return false;
-    }
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    const char* currValue = Contents(annot);
-    if (str::Eq(sv, currValue)) {
-        return false;
-    }
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        fz_try(ctx) {
-            pdf_set_annot_contents(ctx, a, sv);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-    }
-    MarkNotificationAsModified(e, annot);
-    return true;
-}
-
-void DeleteAnnotation(Annotation* annot) {
-    ReportIf(!annot);
-    if (!annot) {
-        return;
-    }
-    EngineMupdf* e = annot->engine;
-    if (!e) {
-        return;
-    }
-    auto a = annot->pdfannot;
-    if (!a) {
-        return;
-    }
-    bool failed = false;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        pdf_page* page = nullptr;
-        fz_try(ctx) {
-            page = pdf_annot_page(ctx, a);
-            pdf_delete_annot(ctx, page, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-            failed = true;
-        }
-    }
-    if (failed) {
-        logf("failed to delete annotation on page %d\n", annot->pageNo);
-        return;
-    }
-    MarkNotificationAsModified(e, annot, AnnotationChange::Remove);
+    return ChangeAnnotation(annot, MarkField::Note, [&](fz_context* ctx, pdf_annot* a) {
+        if (str::Eq(sv, pdf_annot_contents(ctx, a))) return false;
+        pdf_set_annot_contents(ctx, a, sv ? sv : "");
+        return true;
+    });
 }
 
 // -1 if not exist
@@ -486,55 +440,30 @@ const char* IconName(Annotation* annot) {
 }
 
 void SetIconName(Annotation* annot, const char* iconName) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        fz_try(ctx) {
-            pdf_set_annot_icon_name(ctx, a, iconName);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-    }
-    // TODO: only if the value changed
-    MarkNotificationAsModified(e, annot);
+    ChangeAnnotation(annot, MarkField::Icon, [&](fz_context* ctx, pdf_annot* a) {
+        if (!iconName || str::Eq(pdf_annot_icon_name(ctx, a), iconName)) return false;
+        pdf_set_annot_icon_name(ctx, a, iconName);
+        return true;
+    });
+}
+
+static void SetLineStyle(Annotation* annot, int style, bool start) {
+    ChangeAnnotation(annot, start ? MarkField::StartStyle : MarkField::EndStyle, [&](fz_context* ctx, pdf_annot* a) {
+        pdf_line_ending first, last;
+        pdf_annot_line_ending_styles(ctx, a, &first, &last);
+        if ((start ? first : last) == style) return false;
+        if (start) pdf_set_annot_line_start_style(ctx, a, (pdf_line_ending)style);
+        else pdf_set_annot_line_end_style(ctx, a, (pdf_line_ending)style);
+        return true;
+    });
 }
 
 void SetLineEndStyles(Annotation* annot, int end) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        fz_try(ctx) {
-            pdf_set_annot_line_end_style(ctx, a, (pdf_line_ending)end);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-    }
-    MarkNotificationAsModified(e, annot);
+    SetLineStyle(annot, end, false);
 }
 
 void SetLineStartStyles(Annotation* annot, int start) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        fz_try(ctx) {
-            pdf_set_annot_line_start_style(ctx, a, (pdf_line_ending)start);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-    }
-    MarkNotificationAsModified(e, annot);
+    SetLineStyle(annot, start, true);
 }
 
 void PdfColorToFloat(PdfColor c, float rgb[3]) {
@@ -605,63 +534,30 @@ PdfColor GetColor(Annotation* annot) {
 }
 
 // return true if color changed
-bool SetColor(Annotation* annot, PdfColor c) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        bool didChange = false;
-        float color[4]{};
-        int n = -1;
-        float oldOpacity = 0;
-        fz_try(ctx) {
-            pdf_annot_color(ctx, a, &n, color);
-            oldOpacity = pdf_annot_opacity(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-            n = -1;
-        }
-        if (n == -1) {
-            return false;
-        }
-        float newColor[3];
-        PdfColorToFloat(c, newColor);
+static bool SetAnnotationColor(Annotation* annot, PdfColor c, bool fill) {
+    return ChangeAnnotation(annot, fill ? MarkField::Fill : MarkField::Color, [&](fz_context* ctx, pdf_annot* a) {
+        float old[4]{}, rgb[3]{};
+        int n = 0, channels = c ? 3 : 0;
+        if (fill) pdf_annot_interior_color(ctx, a, &n, old);
+        else pdf_annot_color(ctx, a, &n, old);
+        PdfColorToFloat(c, rgb);
+        bool colorChanged = n != channels || !std::equal(rgb, rgb + channels, old);
         float opacity = GetOpacityFloat(c);
-        didChange = (n != 3);
-        if (!didChange) {
-            for (int i = 0; i < n; i++) {
-                if (color[i] != newColor[i]) {
-                    didChange = true;
-                }
-            }
+        bool alphaChanged = !fill && c && pdf_annot_opacity(ctx, a) != opacity;
+        if (colorChanged) {
+            if (fill) pdf_set_annot_interior_color(ctx, a, channels, rgb);
+            else pdf_set_annot_color(ctx, a, channels, rgb);
         }
-        if (opacity != oldOpacity) {
-            didChange = true;
+        if (alphaChanged) {
+            fz_try(ctx) { pdf_set_annot_opacity(ctx, a, opacity); }
+            fz_catch(ctx) { fz_report_error(ctx); return colorChanged; }
         }
-        if (!didChange) {
-            return false;
-        }
-        fz_try(ctx) {
-            if (c == 0) {
-                pdf_set_annot_color(ctx, a, 0, newColor);
-                // TODO: set opacity to 1?
-                // pdf_set_annot_opacity(ctx, a, 1.f);
-            } else {
-                pdf_set_annot_color(ctx, a, 3, newColor);
-                if (oldOpacity != opacity) {
-                    pdf_set_annot_opacity(ctx, a, opacity);
-                }
-            }
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-    }
-    MarkNotificationAsModified(e, annot);
-    return true;
+        return colorChanged || alphaChanged;
+    });
+}
+
+bool SetColor(Annotation* annot, PdfColor c) {
+    return SetAnnotationColor(annot, c, false);
 }
 
 PdfColor InteriorColor(Annotation* annot) {
@@ -686,45 +582,7 @@ PdfColor InteriorColor(Annotation* annot) {
 }
 
 bool SetInteriorColor(Annotation* annot, PdfColor c) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        bool didChange = false;
-        float color[4]{};
-        int n = -1;
-        fz_try(ctx) {
-            pdf_annot_interior_color(ctx, a, &n, color);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-            n = -1;
-        }
-        float newColor[3]{};
-        PdfColorToFloat(c, newColor);
-        int newN = (c == 0) ? 0 : 3;
-        didChange = (n != newN);
-        if (!didChange) {
-            for (int i = 0; i < n; i++) {
-                if (color[i] != newColor[i]) {
-                    didChange = true;
-                }
-            }
-        }
-        if (!didChange) {
-            return false;
-        }
-        fz_try(ctx) {
-            pdf_set_annot_interior_color(ctx, a, newN, newColor);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-    }
-    MarkNotificationAsModified(e, annot);
-    return true;
+    return SetAnnotationColor(annot, c, true);
 }
 
 const char* DefaultAppearanceTextFont(Annotation* annot) {
@@ -745,26 +603,32 @@ const char* DefaultAppearanceTextFont(Annotation* annot) {
     return fontName;
 }
 
+static void ChangeTextAppearance(Annotation* annot, MarkField field, const char* font, int size, PdfColor color) {
+    ChangeAnnotation(annot, field, [&](fz_context* ctx, pdf_annot* a) {
+        const char* name = nullptr;
+        float em = 0, rgb[4]{};
+        int channels = 0;
+        pdf_annot_default_appearance(ctx, a, &name, &em, &channels, rgb);
+        if (field == MarkField::Font) {
+            if (!font || str::Eq(name, font)) return false;
+            name = font;
+        } else if (field == MarkField::Size) {
+            if (em == size) return false;
+            em = (float)size;
+        } else {
+            float next[3]{};
+            PdfColorToFloat(color, next);
+            if (channels == 3 && std::equal(next, next + 3, rgb)) return false;
+            std::copy(next, next + 3, rgb);
+            channels = 3;
+        }
+        pdf_set_annot_default_appearance(ctx, a, name, em, channels, rgb);
+        return true;
+    });
+}
+
 void SetDefaultAppearanceTextFont(Annotation* annot, const char* sv) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        const char* fontName = nullptr;
-        float sizeF{0.0};
-        int n = 0;
-        float textColor[4]{};
-        fz_try(ctx) {
-            pdf_annot_default_appearance(ctx, a, &fontName, &sizeF, &n, textColor);
-            pdf_set_annot_default_appearance(ctx, a, sv, sizeF, n, textColor);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-    }
-    MarkNotificationAsModified(e, annot);
+    ChangeTextAppearance(annot, MarkField::Font, sv, 0, 0);
 }
 
 int DefaultAppearanceTextSize(Annotation* annot) {
@@ -786,25 +650,7 @@ int DefaultAppearanceTextSize(Annotation* annot) {
 }
 
 void SetDefaultAppearanceTextSize(Annotation* annot, int textSize) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        const char* fontName = nullptr;
-        float sizeF{0.0};
-        int n = 0;
-        float textColor[4]{};
-        fz_try(ctx) {
-            pdf_annot_default_appearance(ctx, a, &fontName, &sizeF, &n, textColor);
-            pdf_set_annot_default_appearance(ctx, a, fontName, (float)textSize, n, textColor);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-    }
-    MarkNotificationAsModified(e, annot);
+    ChangeTextAppearance(annot, MarkField::Size, nullptr, textSize, 0);
 }
 
 PdfColor DefaultAppearanceTextColor(Annotation* annot) {
@@ -827,26 +673,7 @@ PdfColor DefaultAppearanceTextColor(Annotation* annot) {
 }
 
 void SetDefaultAppearanceTextColor(Annotation* annot, PdfColor col) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        const char* fontName = nullptr;
-        float sizeF{0.0};
-        int n = 0;
-        float textColor[4]{}; // must be at least 4
-        fz_try(ctx) {
-            pdf_annot_default_appearance(ctx, a, &fontName, &sizeF, &n, textColor);
-            PdfColorToFloat(col, textColor);
-            pdf_set_annot_default_appearance(ctx, a, fontName, sizeF, 3, textColor);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-        }
-    }
-    MarkNotificationAsModified(e, annot);
+    ChangeTextAppearance(annot, MarkField::TextColor, nullptr, 0, col);
 }
 
 void GetLineEndingStyles(Annotation* annot, int* start, int* end) {
@@ -885,25 +712,11 @@ int BorderWidth(Annotation* annot) {
 }
 
 void SetBorderWidth(Annotation* annot, int newWidth) {
-    ReportIf(!annot);
-    if (!annot) {
-        return;
-    }
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        fz_try(ctx) {
-            pdf_set_annot_border_width(ctx, a, (float)newWidth);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-            logf("SetBorderWidth: SetBorderWidth() or pdf_update_annot() failed\n");
-        }
-    }
-    MarkNotificationAsModified(e, annot);
+    ChangeAnnotation(annot, MarkField::Width, [&](fz_context* ctx, pdf_annot* a) {
+        if (pdf_annot_border_width(ctx, a) == newWidth) return false;
+        pdf_set_annot_border_width(ctx, a, (float)newWidth);
+        return true;
+    });
 }
 
 int Opacity(Annotation* annot) {
@@ -924,54 +737,13 @@ int Opacity(Annotation* annot) {
 }
 
 void SetOpacity(Annotation* annot, int newOpacity) {
-    EngineMupdf* e = annot->engine;
-    auto a = annot->pdfannot;
-    {
-        auto ctx = e->Ctx();
-        ScopedCritSec cs(e->ctxAccess);
-        ReportIf(newOpacity < 0 || newOpacity > 255);
-        newOpacity = std::clamp(newOpacity, 0, 255);
-        float fopacity = (float)newOpacity / 255.f;
-
-        fz_try(ctx) {
-            pdf_set_annot_opacity(ctx, a, fopacity);
-            pdf_update_annot(ctx, a);
-        }
-        fz_catch(ctx) {
-            fz_report_error(ctx);
-            logf("SetOpacity: pdf_set_annot_opacity() or pdf_update_annot() failed\n");
-        }
-    }
-    MarkNotificationAsModified(e, annot);
+    ChangeAnnotation(annot, MarkField::Opacity, [&](fz_context* ctx, pdf_annot* a) {
+        float opacity = std::clamp(newOpacity, 0, 255) / 255.f;
+        if (pdf_annot_opacity(ctx, a) == opacity) return false;
+        pdf_set_annot_opacity(ctx, a, opacity);
+        return true;
+    });
 }
-
-// TODO: unused, remove
-#if 0
-Vec<Annotation*> FilterAnnotationsForPage(Vec<Annotation*>* annots, int pageNo) {
-    Vec<Annotation*> result;
-    if (!annots) {
-        return result;
-    }
-    for (auto& annot : *annots) {
-        if (annot->isDeleted) {
-            continue;
-        }
-        if (PageNo(annot) != pageNo) {
-            continue;
-        }
-        // include all annotations for pageNo that can be rendered by fz_run_user_annots
-        switch (Type(annot)) {
-            case AnnotationType::Highlight:
-            case AnnotationType::Underline:
-            case AnnotationType::StrikeOut:
-            case AnnotationType::Squiggly:
-                result.Append(annot);
-                break;
-        }
-    }
-    return result;
-}
-#endif
 
 static const char* getuser(void) {
     const char* u;
@@ -1002,13 +774,13 @@ static AnnotationType supportsInteriorColor[] = {
     AnnotationType::Polygon, AnnotationType::Square,
 };
 
-// matches rect_subtypes in pdf-annot.c + Line (because special case it in SetRect())
+// rect_subtypes in pdf-annot.c plus the path types transformed by SetRect().
 // TODO: should include AnnotationType::ThreeD but mupdf doesn't
 static AnnotationType moveableAnnotations[] = {
     AnnotationType::Text,           AnnotationType::FreeText, AnnotationType::Square, AnnotationType::Circle,
     AnnotationType::Redact,         AnnotationType::Stamp,    AnnotationType::Caret,  AnnotationType::Popup,
     AnnotationType::FileAttachment, AnnotationType::Sound,    AnnotationType::Movie,  AnnotationType::Widget,
-    AnnotationType::Line,
+    AnnotationType::Line,           AnnotationType::Ink,      AnnotationType::Polygon, AnnotationType::PolyLine,
 };
 
 static AnnotationType supportsBorder[] = {
@@ -1076,6 +848,21 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
     auto col = args->col;
     auto bgCol = args->bgCol;
     auto interiorCol = args->interiorCol;
+    if (!pageInfo || !pageInfo->page) return nullptr;
+    bool dirty = epdf->modifiedAnnotations;
+    std::vector<fz_quad> quads;
+    if (args->selection) {
+        quads.reserve(args->selection->Size());
+        for (auto& r : *args->selection) quads.push_back(fz_quad_from_rect(ToFzRect(r)));
+        if (quads.empty()) return nullptr;
+    }
+    fz_var(annot);
+    std::vector<fz_point> path;
+    if (typ == AnnotationType::Ink) {
+        if (!args->stroke || args->strokeSize < 2) return nullptr;
+        path.reserve(args->strokeSize);
+        for (int i=0;i<args->strokeSize;i++) path.push_back({args->stroke[i].x,args->stroke[i].y});
+    }
     {
         ScopedCritSec cs(epdf->ctxAccess);
 
@@ -1099,10 +886,13 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
             }
 
             switch (typ) {
+                case AnnotationType::Ink: {
+                    pdf_set_annot_ink_list(ctx, annot, 1, &args->strokeSize, path.data());
+                    pdf_set_annot_border_width(ctx, annot, (float)std::max(1, args->borderWidth));
+                } break;
                 case AnnotationType::Link:
                 case AnnotationType::Polygon:
                 case AnnotationType::Redact:
-                case AnnotationType::Ink:
                 case AnnotationType::Popup:
                 case AnnotationType::PolyLine:
                 case AnnotationType::Unknown:
@@ -1124,6 +914,7 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                 case AnnotationType::Underline:
                 case AnnotationType::Squiggly:
                 case AnnotationType::StrikeOut: {
+                    if (!quads.empty()) pdf_set_annot_quad_points(ctx, annot, (int)quads.size(), quads.data());
                     if (!str::IsEmptyOrWhiteSpace(args->content)) {
                         pdf_set_annot_contents(ctx, annot, args->content);
                     }
@@ -1141,12 +932,18 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                     float dy = trect.y1 - trect.y0;
                     trect.y0 = pos.y;
                     trect.y1 = trect.y0 + dy;
+                    if (auto end = args->endPoint) {
+                        trect = {std::min(pos.x,end->x), std::min(pos.y,end->y),
+                                 std::max(pos.x,end->x), std::max(pos.y,end->y)};
+                    }
                     pdf_set_annot_rect(ctx, annot, trect);
                 } break;
                 case AnnotationType::Line: {
                     fz_point a{pos.x, pos.y};
                     fz_point b{pos.x + 100, pos.y + 50};
+                    if (auto end = args->endPoint) b = {end->x, end->y};
                     pdf_set_annot_line(ctx, annot, a, b);
+                    if (args->arrow) pdf_set_annot_line_end_style(ctx, annot, PDF_ANNOT_LE_OPEN_ARROW);
                 } break;
             }
             if (typ == AnnotationType::FreeText) {
@@ -1183,6 +980,19 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
                 }
             }
 
+            // Finish geometry and style before publishing a single history entry.
+            if (typ == AnnotationType::Text) {
+                auto icon = GetAnnotationTextIconTemp();
+                if (!str::EqI(icon, "Note")) pdf_set_annot_icon_name(ctx, annot, icon);
+            }
+            if (args->endPoint && args->borderWidth > 0)
+                pdf_set_annot_border_width(ctx, annot, (float)args->borderWidth);
+            if (col.parsedOk && typ != AnnotationType::FreeText && AnnotationSupportsColor(typ)) {
+                float rgb[3]{};
+                PdfColorToFloat(col.pdfCol, rgb);
+                pdf_set_annot_color(ctx, annot, col.pdfCol ? 3 : 0, rgb);
+                if (col.pdfCol) pdf_set_annot_opacity(ctx, annot, GetOpacityFloat(col.pdfCol));
+            }
             if (interiorCol.parsedOk && AnnotationSupportsInteriorColor(typ)) {
                 float interiorColor[3]{};
                 PdfColorToFloat(interiorCol.pdfCol, interiorColor);
@@ -1193,7 +1003,10 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
         fz_catch(ctx) {
             fz_report_error(ctx);
             if (annot) {
+                fz_try(ctx) { pdf_delete_annot(ctx, pdf_annot_page(ctx, annot), annot); }
+                fz_catch(ctx) { fz_report_error(ctx); }
                 pdf_drop_annot(ctx, annot);
+                annot = nullptr;
             }
         }
         if (!annot) {
@@ -1202,26 +1015,15 @@ Annotation* EngineMupdfCreateAnnotation(EngineBase* engine, int pageNo, PointF p
     }
 
     auto res = MakeAnnotationWrapper(epdf, annot, pageNo);
+    if (!res) {pdf_drop_annot(ctx, annot);return nullptr;}
+    auto& history = HistoryOf(epdf);
+    history.push(epdf, {res, AnnotationChange::Add, dirty, args->batch});
     MarkNotificationAsModified(epdf, res, AnnotationChange::Add);
 
-    if (typ == AnnotationType::Text) {
-        TempStr iconName = GetAnnotationTextIconTemp();
-        if (!str::EqI(iconName, "Note")) {
-            SetIconName(res, iconName);
-        }
+    {
+        ScopedCritSec guard(epdf->ctxAccess);
+        pdf_drop_annot(ctx, annot);
     }
-    if (col.parsedOk) {
-        switch (typ) {
-            case AnnotationType::FreeText:
-                // do nothing. for free text we set text color via pdf_set_annot_default_appearance
-                // and SetColor() sets background color
-                break;
-            default:
-                SetColor(res, col.pdfCol);
-                break;
-        }
-    }
-    pdf_drop_annot(ctx, annot);
     return res;
 }
 

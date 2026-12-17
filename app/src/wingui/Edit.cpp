@@ -53,9 +53,7 @@ void Edit::SetSelection(int start, int end) {
 }
 
 void Edit::SelectAll() {
-    WCHAR* s = HwndGetTextWTemp(hwnd);
-    int pos = str::Len(s);
-    Edit_SetSel(hwnd, 0, pos);
+    SetSelection(0, -1);
 }
 
 void Edit::SetCursorPosition(int pos) {
@@ -63,9 +61,7 @@ void Edit::SetCursorPosition(int pos) {
 }
 
 void Edit::SetCursorPositionAtEnd() {
-    WCHAR* s = HwndGetTextWTemp(hwnd);
-    int pos = str::Len(s);
-    SetCursorPosition(pos);
+    SetCursorPosition(GetWindowTextLengthW(hwnd));
 }
 
 HWND Edit::Create(const CreateArgs& args) {

@@ -524,6 +524,7 @@ NotificationWnd* ShowWarningNotification(HWND hwndParent, const char* msg, int t
 }
 
 void NotificationUpdateMessage(NotificationWnd* wnd, const char* msg, int timeoutMs, bool highlight) {
+    wnd->progressPerc = -1;
     wnd->UpdateMessage(msg, timeoutMs, highlight);
 }
 

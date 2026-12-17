@@ -565,6 +565,7 @@ struct TreeView : Wnd {
         DWORD exStyle = 0; // additional flags, will be OR with the rest
         bool fullRowSelect = false;
         bool isRtl = false;
+        bool tooltips = true;
     };
 
     struct GetTooltipEvent {

@@ -4,10 +4,12 @@
 #include "MoMotion.h"
 
 struct DoubleBuffer;
+class RenderCancellation;
 struct LinkHandler;
 struct StressTest;
 class MoPDFUIAutomationProvider;
 struct FrameRateWnd;
+struct FindThreadData;
 struct LabelWithCloseWnd;
 struct Splitter;
 struct Tooltip;
@@ -25,6 +27,7 @@ struct DisplayModel;
 struct WindowTab;
 
 struct Annotation;
+struct RenderedBitmap;
 struct ILinkHandler;
 
 // Current action being performed with a mouse
@@ -149,7 +152,9 @@ struct MainWindow {
     bool isMenuHidden = false; // not persisted at shutdown
 
     DoubleBuffer* buffer = nullptr;
-    int canvasBufferWidth = 0; // allocated width, independent of the visible viewport
+    Size canvasCapacity{}; // bitmap allocation, independent of the visible viewport
+    bool inSizeMove = false; // Windows uses the same modal loop for moves and resizes
+    bool liveResize = false; // a size changed and the canvas hasn't settled yet
 
     MouseAction mouseAction = MouseAction::None;
     bool dragRightClick = false; // if true, drag was initiated with right mouse click
@@ -162,16 +167,14 @@ struct MainWindow {
     /* when dragging, mouse x/y position when dragging was started */
     Point dragStart;
 
-    Size annotationBeingMovedSize;
-    Point annotationBeingMovedOffset;
-    HBITMAP bmpMovePattern = nullptr;
-    HBRUSH brMovePattern = nullptr;
     Annotation* annotationBeingDragged = nullptr;
 
     // Vars for resizing annotations
     int resizeHandle = 0; // ResizeHandle enum casted to int
     bool annotationBeingResized = false;
-    RectF annotationOriginalRect;
+    Rect annotationOriginalRect;
+    Rect annotationPreviewRect;
+    std::unique_ptr<RenderedBitmap> annotationPreview;
 
     /* when moving the document by smooth scrolling, this keeps track of
        the speed at which we should scroll, which depends on the distance
@@ -208,10 +211,9 @@ struct MainWindow {
     UINT_PTR delayedRepaintTimer = 0;
 
     HANDLE printThread = nullptr;
-    bool printCanceled = false;
+    RenderCancellation* printCancellation = nullptr;
 
-    HANDLE findThread = nullptr;
-    bool findCancelled = false;
+    FindThreadData* findJob = nullptr;
     bool findMatchCase = false;
 
     ILinkHandler* linkHandler = nullptr;
@@ -254,7 +256,7 @@ struct MainWindow {
 
     MoPDFUIAutomationProvider* uiaProvider = nullptr;
 
-    void UpdateCanvasSize();
+    void UpdateCanvasSize(bool settle = false);
     Size GetViewPortSize() const;
     void RedrawAll(bool update = false) const;
     void RedrawAllIncludingNonClient() const;
@@ -276,7 +278,6 @@ struct MainWindow {
 void UpdateControlsColors(MainWindow*);
 void ScheduleRepaint(MainWindow*, int delay);
 void ClearFindBox(MainWindow*);
-void CreateMovePatternLazy(MainWindow*);
 void ClearMouseState(MainWindow*);
 bool IsRightDragging(MainWindow*);
 MainWindow* FindMainWindowByTab(WindowTab*);

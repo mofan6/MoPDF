@@ -104,11 +104,13 @@ void FindFirst(MainWindow* win) {
     TempStr previousFind = HwndGetTextTemp(win->hwndFindEdit);
     bool newMatchCase = win->findMatchCase;
 
+    auto tab = win->CurrentTab();
     AutoFreeStr findString(Dialog_Find(win->hwndFrame, previousFind, &newMatchCase));
-    if (!findString) {
+    if (!findString || FindMainWindowByTab(tab) != win || win->CurrentTab() != tab || win->AsFixed() != dm) {
         return;
     }
 
+    AbortFinding(win, true);
     HwndSetText(win->hwndFindEdit, findString);
     Edit_SetModify(win->hwndFindEdit, TRUE);
 
@@ -143,6 +145,7 @@ void FindToggleMatchCase(MainWindow* win) {
     if (!win->IsDocLoaded() || !NeedsFindUI(win)) {
         return;
     }
+    AbortFinding(win, true);
     win->findMatchCase = !win->findMatchCase;
     win->AsFixed()->textSearch->SetMatchCase(win->findMatchCase);
     SetToolbarButtonCheckedState(win, CmdFindToggleMatchCase, win->findMatchCase);
@@ -180,7 +183,11 @@ static void ShowSearchResult(MainWindow* win, TextSel* result, bool addNavPt) {
     }
 
     DisplayModel* dm = win->AsFixed();
-    if (addNavPt || !dm->PageShown(result->pages[0]) ||
+    // A sliver of the next page can be visible while the toolbar still
+    // points at the previous one. Keep both pages in place in facing mode.
+    bool newPage = IsSingle(dm->GetDisplayMode()) ? dm->CurrentPageNo() != result->pages[0]
+                                                : !dm->PageVisible(result->pages[0]);
+    if (addNavPt || newPage ||
         (dm->GetZoomVirtual() == kZoomFitPage || dm->GetZoomVirtual() == kZoomFitContent)) {
         win->ctrl->GoToPage(result->pages[0], addNavPt);
     }
@@ -196,55 +203,39 @@ void ClearSearchResult(MainWindow* win) {
     ScheduleRepaint(win, 0);
 }
 
-struct UpdateFindStatusData {
-    MainWindow* win;
-    int current;
-    int total;
-};
-
-static void UpdateFindStatus(UpdateFindStatusData* d) {
-    AutoDelete delData(d);
-
-    auto win = d->win;
-    if (!IsMainWindowValid(win) || win->findCancelled) {
-        return;
-    }
-    auto wnd = GetNotificationForGroup(win->hwndCanvas, kNotifFindProgress);
-    if (!wnd) {
-        logf("UpdateFindStatus: no wnd, setting win->findCancelled to true\n");
-        win->findCancelled = true;
-        return;
-    }
-    TempStr msg = str::FormatTemp(_TRA("Searching %d of %d..."), d->current, d->total);
-    int perc = CalcPerc(d->current, d->total);
-    if (!UpdateNotificationProgress(wnd, msg, perc)) {
-        // the search has been canceled by closing the notification
-        logf("UpdateFindStatus: UpdateNotificationProgress() returned false, setting win->findCancelled to true\n");
-        win->findCancelled = true;
-    }
-}
-
+// Only the UI thread reads the window and the thread handle. Switching or
+// closing a document joins the job before releasing the display model.
 struct FindThreadData {
-    MainWindow* win = nullptr;
-    TextSearch::Direction direction = TextSearch::Direction::Forward;
-    bool wasModified = false;
+    MainWindow* win;
+    DisplayModel* dm;
+    TextSearch::Direction direction;
     AutoFreeWStr text;
     HANDLE thread = nullptr;
+    AtomicBool cancelled = 0;
+    bool showProgress;
+    bool wasModified;
+    bool continueSearch;
+    int startPage;
+    ULONGLONG lastProgress = 0;
+    bool loopedAround = false;
+    TextSel* result = nullptr;
 
-    FindThreadData(MainWindow* win, TextSearch::Direction direction, const char* text, bool wasModified) {
-        this->win = win;
-        this->direction = direction;
-        this->text = ToWStr(text);
-        this->wasModified = wasModified;
+    ~FindThreadData() {
+        if (thread) CloseHandle(thread);
     }
-    ~FindThreadData() { CloseHandle(thread); }
 
-    void ShowUI(bool showProgress) {
-        const LPARAM disable = (LPARAM)MAKELONG(0, 0);
+    bool WasCanceled() { return AtomicBoolGet(&cancelled); }
 
-        auto wnd = GetNotificationForGroup(win->hwndCanvas, kNotifFindProgress);
+    void EnableButtons(bool enable) const {
+        bool hasText = enable && HwndGetTextLen(win->hwndFindEdit) > 0;
+        SetToolbarButtonEnableState(win, CmdFindPrev, hasText);
+        SetToolbarButtonEnableState(win, CmdFindNext, hasText);
+        SetToolbarButtonEnableState(win, CmdFindToggleMatchCase, enable);
+    }
 
-        if (showProgress && wnd == nullptr) {
+    void ShowUI() const {
+        EnableButtons(false);
+        if (showProgress && !GetNotificationForGroup(win->hwndCanvas, kNotifFindProgress)) {
             NotificationCreateArgs args;
             args.hwndParent = win->hwndCanvas;
             args.timeoutMs = 0;
@@ -252,28 +243,19 @@ struct FindThreadData {
             args.groupId = kNotifFindProgress;
             ShowNotification(args);
         }
-
-        SetToolbarButtonEnableState(win, CmdFindPrev, false);
-        SetToolbarButtonEnableState(win, CmdFindNext, false);
-        SetToolbarButtonEnableState(win, CmdFindToggleMatchCase, false);
     }
 
-    void HideUI(bool success, bool loopedAround) const {
-        SetToolbarButtonEnableState(win, CmdFindPrev, true);
-        SetToolbarButtonEnableState(win, CmdFindNext, true);
-        SetToolbarButtonEnableState(win, CmdFindToggleMatchCase, true);
-
+    void HideUI() {
+        EnableButtons(true);
+        if (!showProgress) return;
         auto wnd = GetNotificationForGroup(win->hwndCanvas, kNotifFindProgress);
-
-        if (!wnd) {
-            /* our notification has been replaced or closed (or never created) */;
-        } else if (!success && !loopedAround) {
-            // i.e. canceled
+        if (!wnd) return;
+        if (WasCanceled()) {
             RemoveNotification(wnd);
-        } else if (!success && loopedAround) {
+        } else if (!result) {
             NotificationUpdateMessage(wnd, _TRA("No matches were found"), 0);
         } else {
-            auto pageNo = win->AsFixed()->textSearch->GetSearchHitStartPageNo();
+            int pageNo = dm->textSearch->GetSearchHitStartPageNo();
             TempStr label = win->ctrl->GetPageLabeTemp(pageNo);
             TempStr buf = str::FormatTemp(_TRA("Found text at page %s"), label);
             if (loopedAround) {
@@ -283,174 +265,120 @@ struct FindThreadData {
             NotificationUpdateMessage(wnd, buf, 0, loopedAround);
         }
     }
-
-    bool WasCanceled() {
-        bool winValid = IsMainWindowValid(win);
-        auto res = !winValid || win->findCancelled;
-        if (res) {
-            logf("FindThreadData: WasCanceled() returns true, isMainWindowValid: %d, win->findCancelled: %d\n",
-                 (int)winValid, (int)win->findCancelled);
-        }
-        return res;
-    }
-
-    void UpdateProgress(int current, int total) {
-        auto data = new UpdateFindStatusData;
-        data->win = this->win;
-        data->current = current;
-        data->total = total;
-        auto fn = MkFunc0<UpdateFindStatusData>(UpdateFindStatus, data);
-        uitask::Post(fn, nullptr);
-    }
 };
 
-struct FindEndTaskData {
-    MainWindow* win = nullptr;
-    FindThreadData* ftd = nullptr;
-    TextSel* textSel = nullptr;
-    bool wasModifiedCanceled = false;
-    bool loopedAround = false;
-    FindEndTaskData() = default;
-    ~FindEndTaskData() {
-        delete ftd;
-        ftd = nullptr;
-    }
+struct UpdateFindStatusData {
+    FindThreadData* job;
+    int current;
+    int total;
 };
 
-static void FindEndTask(FindEndTaskData* d) {
-    auto win = d->win;
-    auto ftd = d->ftd;
-    auto textSel = d->textSel;
-    auto wasModifiedCanceled = d->wasModifiedCanceled;
-    auto loopedAround = d->loopedAround;
-
+static void UpdateFindStatus(UpdateFindStatusData* d) {
     AutoDelete delData(d);
-    if (!IsMainWindowValid(win)) {
-        return;
+    auto job = d->job;
+    auto win = job->win;
+    if (!IsMainWindowValid(win) || win->findJob != job || job->WasCanceled()) return;
+    auto wnd = GetNotificationForGroup(win->hwndCanvas, kNotifFindProgress);
+    TempStr msg = str::FormatTemp(_TRA("Searching %d of %d..."), d->current, d->total);
+    if (!wnd || !UpdateNotificationProgress(wnd, msg, CalcPerc(d->current, d->total))) {
+        AtomicBoolSet(&job->cancelled, true);
     }
-    if (win->findThread != ftd->thread) {
-        // Race condition: FindTextOnThread/AbortFinding was
-        // called after the previous find thread ended but
-        // before this FindEndTask could be executed
-        return;
-    }
-    if (!win->IsDocLoaded()) {
-        // the UI has already been disabled and hidden
-    } else if (textSel) {
-        ShowSearchResult(win, textSel, wasModifiedCanceled);
-        ftd->HideUI(true, loopedAround);
-    } else {
-        // nothing found or search canceled
-        ClearSearchResult(win);
-        ftd->HideUI(false, !wasModifiedCanceled);
-    }
-    win->findThread = nullptr;
 }
 
-static void UpdateSearchProgress(FindThreadData* ftd, ProgressUpdateData* data) {
+static void UpdateSearchProgress(FindThreadData* job, ProgressUpdateData* data) {
     if (data->wasCancelled) {
-        bool wasCancelled = ftd->WasCanceled();
-        *data->wasCancelled = wasCancelled;
+        *data->wasCancelled = job->WasCanceled();
         return;
     }
-    ftd->UpdateProgress(data->current, data->total);
+    // Incremental search has no notification. Never treat its absence as cancellation.
+    if (!job->showProgress || job->WasCanceled()) return;
+    auto now = GetTickCount64();
+    if (job->lastProgress && now - job->lastProgress < 64) return;
+    job->lastProgress = now;
+    auto progress = new UpdateFindStatusData{job, data->current, data->total};
+    uitask::Post(MkFunc0<UpdateFindStatusData>(UpdateFindStatus, progress));
 }
 
-static void FindThread(FindThreadData* ftd) {
-    ReportIf(!(ftd && ftd->win && ftd->win->ctrl && ftd->win->ctrl->AsFixed()));
-
-    MainWindow* win = ftd->win;
-    DisplayModel* dm = win->AsFixed();
-    auto textSearch = dm->textSearch;
-    auto ctrl = win->ctrl;
-
-    auto engine = dm->GetEngine();
-    engine->AddRef();
-    defer {
-        SafeEngineRelease(&engine);
-    };
-
-    TextSel* rect;
-    textSearch->progressCb = MkFunc1<FindThreadData, ProgressUpdateData*>(UpdateSearchProgress, ftd);
-    textSearch->SetDirection(ftd->direction);
-    if (ftd->wasModified || !ctrl->ValidPageNo(textSearch->GetCurrentPageNo()) ||
-        !dm->GetPageInfo(textSearch->GetCurrentPageNo())->visibleRatio) {
-        rect = textSearch->FindFirst(ctrl->CurrentPageNo(), ftd->text);
-    } else {
-        rect = textSearch->FindNext();
+// Progress messages and this final message are posted in order by the same
+// worker. Even a superseded job is released only after its last progress update.
+static void FindEndTask(FindThreadData* job) {
+    AutoDelete delData(job);
+    auto win = job->win;
+    if (!IsMainWindowValid(win) || win->findJob != job) return;
+    WaitForSingleObject(job->thread, INFINITE);
+    win->findJob = nullptr;
+    if (win->AsFixed() != job->dm || win->isBeingClosed) return;
+    if (job->showProgress && !GetNotificationForGroup(win->hwndCanvas, kNotifFindProgress)) {
+        AtomicBoolSet(&job->cancelled, true);
     }
-
-    bool loopedAround = false;
-    if (!win->findCancelled && !rect) {
-        // With no further findings, start over (unless this was a new search from the beginning)
-        int startPage = (TextSearch::Direction::Forward == ftd->direction) ? 1 : ctrl->PageCount();
-        if (!ftd->wasModified || ctrl->CurrentPageNo() != startPage) {
-            loopedAround = true;
-            rect = textSearch->FindFirst(startPage, ftd->text);
+    if (!job->WasCanceled()) {
+        if (job->result) {
+            ShowSearchResult(win, job->result, job->wasModified);
+        } else {
+            ClearSearchResult(win);
         }
     }
-
-    // wait for FindTextOnThread to return so that
-    // FindEndTask closes the correct handle to
-    // the current find thread
-    while (!win->findThread) {
-        Sleep(1);
-    }
-
-    auto data = new FindEndTaskData;
-    data->win = win;
-    data->ftd = ftd;
-    data->textSel = nullptr;
-    data->loopedAround = false;
-
-    if (!win->findCancelled && rect) {
-        data->textSel = rect;
-        data->wasModifiedCanceled = ftd->wasModified;
-        data->loopedAround = loopedAround;
-    } else {
-        data->wasModifiedCanceled = win->findCancelled;
-    }
-    auto fn = MkFunc0<FindEndTaskData>(FindEndTask, data);
-    uitask::Post(fn, "TaskFindEnd");
-    DestroyTempAllocator();
+    job->HideUI();
 }
 
-// returns true if did abort a thread or hidden the notification
+static void FindThread(FindThreadData* job) {
+    auto search = job->dm->textSearch;
+    search->progressCb = MkFunc1<FindThreadData, ProgressUpdateData*>(UpdateSearchProgress, job);
+    search->SetDirection(job->direction);
+    job->result = job->continueSearch ? search->FindNext() : search->FindFirst(job->startPage, job->text);
+    if (!job->WasCanceled() && !job->result) {
+        int first = job->direction == TextSearch::Direction::Forward ? 1 : search->nPages;
+        if (job->continueSearch || job->startPage != first) {
+            job->loopedAround = true;
+            job->result = search->FindFirst(first, job->text);
+        }
+    }
+    search->progressCb = {};
+    uitask::Post(MkFunc0<FindThreadData>(FindEndTask, job), "TaskFindEnd");
+}
+
 bool AbortFinding(MainWindow* win, bool hideMessage) {
-    bool res = false;
-    if (win->findThread) {
-        res = true;
-        logf("AboftFinding: setting win->findCancelled to true\n");
-        win->findCancelled = true;
-        WaitForSingleObject(win->findThread, INFINITE);
+    auto job = win->findJob;
+    if (job) {
+        AtomicBoolSet(&job->cancelled, true);
+        WaitForSingleObject(job->thread, INFINITE);
+        win->findJob = nullptr;
+        job->EnableButtons(true);
     }
-    win->findCancelled = false;
-
-    if (hideMessage) {
-        bool didRemove = RemoveNotificationsForGroup(win->hwndCanvas, kNotifFindProgress);
-        if (didRemove) {
-            res = true;
-        }
-    }
-    return res;
+    bool removed = hideMessage && RemoveNotificationsForGroup(win->hwndCanvas, kNotifFindProgress);
+    return job || removed;
 }
 
-// wasModified
-//   if true, starting a search for new term
-//   if false, searching for the next occurence of previous term
-// TODO: should detect wasModified by comparing with the last search result
 void FindTextOnThread(MainWindow* win, TextSearch::Direction direction, const char* text, bool wasModified,
                       bool showProgress) {
-    AbortFinding(win, false);
+    AbortFinding(win, !showProgress || str::IsEmpty(text));
+    auto dm = win->AsFixed();
+    if (!dm || win->isBeingClosed || !NeedsFindUI(win)) return;
     if (str::IsEmpty(text)) {
+        if (!showProgress) ClearSearchResult(win);
         return;
     }
-    FindThreadData* ftd = new FindThreadData(win, direction, text, wasModified);
-    ftd->ShowUI(showProgress);
-    win->findThread = nullptr;
-    auto fn = MkFunc0(FindThread, ftd);
-    win->findThread = StartThread(fn, "FindThread");
-    ftd->thread = win->findThread; // safe because only accesssed on ui thread
+
+    auto job = new FindThreadData;
+    job->win = win;
+    job->dm = dm;
+    job->direction = direction;
+    job->text = ToWStr(text);
+    job->showProgress = showProgress;
+    job->startPage = dm->CurrentPageNo();
+    auto search = dm->textSearch;
+    job->wasModified = wasModified || !str::Eq(search->lastText, job->text.Get());
+    int previous = search->GetCurrentPageNo();
+    job->continueSearch = !job->wasModified && search->pageText && dm->ValidPageNo(previous) && dm->PageVisible(previous);
+    job->ShowUI();
+    win->findJob = job;
+    job->thread = StartThread(MkFunc0(FindThread, job), "FindThread");
+    if (!job->thread) {
+        win->findJob = nullptr;
+        AtomicBoolSet(&job->cancelled, true);
+        job->HideUI();
+        delete job;
+    }
 }
 
 // TODO: for upstream #2655

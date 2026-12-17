@@ -518,8 +518,30 @@ char* HwndPasswordUI::GetPassword(const char* path, u8* fileDigest, u8 decryptio
     return Dialog_GetPassword(hwnd, path, rememberPwd);
 }
 
-// update global windowState for next default launch when either
-// no pdf is opened or a document without window dimension information
+// Keep the home cards and the document toolbar usable at every display scale.
+// The sidebar is constrained during layout, independently of its saved width.
+static Size MinFrameSize(HWND hwnd, const Rect& work) {
+    int dx = 640, dy = 480;
+    DpiScale(hwnd, dx, dy);
+    return Size(std::min(dx, work.dx), std::min(dy, work.dy));
+}
+
+static void RestoreFrameBounds(HWND hwnd, Rect r) {
+    const Rect work = GetWorkAreaRect(r, nullptr);
+    const Size minSize = MinFrameSize(hwnd, work);
+    if (!gPluginMode && (r.dx < minSize.dx || r.dy < minSize.dy)) {
+        // An old, narrow window may have been saved against the right or bottom edge.
+        r.dx = std::clamp(r.dx, minSize.dx, work.dx);
+        r.dy = std::clamp(r.dy, minSize.dy, work.dy);
+        r.x = std::clamp(r.x, work.x, work.x + work.dx - r.dx);
+        r.y = std::clamp(r.y, work.y, work.y + work.dy - r.dy);
+    }
+    if (r != WindowRect(hwnd)) {
+        MoveWindow(hwnd, r);
+    }
+}
+
+// Update the default launch bounds when no document has its own saved placement.
 void RememberDefaultWindowPosition(MainWindow* win) {
     // ignore spurious WM_SIZE and WM_MOVE messages happening during initialization
     if (!IsWindowVisible(win->hwndFrame)) {
@@ -892,7 +914,8 @@ void ControllerCallbackHandler::PageNoChanged(DocController* ctrl, int pageNo) {
 
     // A width-only relayout reports the current page again. Leave the
     // toolbar and its edit controls alone unless a fit zoom needs refreshing.
-    if (pageNo == win->currPageNo && win->sidebarSplitter && GetCapture() == win->sidebarSplitter->hwnd) {
+    if (pageNo == win->currPageNo && (win->liveResize ||
+        (win->sidebarSplitter && GetCapture() == win->sidebarSplitter->hwnd))) {
         if (ctrl->GetZoomVirtual() < 0 && win->hwndToolbar) InvalidateRect(win->hwndToolbar, nullptr, FALSE);
         return;
     }
@@ -1152,6 +1175,7 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
     if (engine) {
         engine->hideAnnotations = tab->hideAnnotations;
     }
+    tab->sourceWriteTime = engine && EngineSupportsAnnotations(engine) ? file::GetModificationTime(tab->filePath) : FILETIME{};
 
     // ToC items might hold a reference to an Engine, so make sure to
     // delete them before destroying the whole DisplayModel
@@ -1251,7 +1275,7 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
             Rect rect = ShiftRectToWorkArea(fs->windowPos);
             // This shouldn't happen until !win.IsAboutWindow(), so that we don't
             // accidentally update gGlobalState with this window's dimensions
-            MoveWindow(win->hwndFrame, rect);
+            RestoreFrameBounds(win->hwndFrame, rect);
         }
         if (args->showWin) {
             ShowWindow(win->hwndFrame, showType);
@@ -1301,6 +1325,8 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
     }
 }
 
+static bool MaybeSaveAnnotations(WindowTab* tab);
+
 void ReloadDocument(MainWindow* win, bool autoRefresh) {
     WindowTab* tab = win->CurrentTab();
 
@@ -1312,8 +1338,6 @@ void ReloadDocument(MainWindow* win, bool autoRefresh) {
     if (tab->IsAboutTab()) {
         return;
     }
-
-    tab->selectedAnnotation = nullptr;
 
     if (!tab->IsDocLoaded()) {
         if (!autoRefresh) {
@@ -1330,21 +1354,44 @@ void ReloadDocument(MainWindow* win, bool autoRefresh) {
         return;
     }
 
+    if (tab->askedToSaveAnnotations || win->isBeingClosed) return;
+    tab->reloadOnFocus = false;
+    auto original = tab->ctrl;
+    if (tab->AsFixed() && EngineHasUnsavedAnnotations(tab->GetEngine())) {
+        if (autoRefresh) {
+            ShowTemporaryNotification(win->hwndCanvas, Mo::local("Unsaved changes",
+                "标注尚未保存，已暂停自动重新加载", "Unsaved annotations. Automatic reload paused."), 3500);
+            return;
+        }
+        if (!MaybeSaveAnnotations(tab) || FindMainWindowByTab(tab) != win ||
+            win->CurrentTab() != tab || tab->ctrl != original) return;
+    }
     HwndPasswordUI pwdUI(win->hwndFrame);
-    const char* path = tab->filePath;
+    AutoFreeStr stablePath = str::Dup(tab->filePath);
+    const char* path = stablePath;
     if (str::IsEmpty(path)) {
         logf("ReloadDocument: tab->filePath is empty, auto refresh: %d\n", (int)autoRefresh);
         return;
     }
     logfa("ReloadDocument: %s, auto refresh: %d\n", path, (int)autoRefresh);
     DocController* ctrl = CreateControllerForEngineOrFile(nullptr, path, &pwdUI, win);
+    // Password prompts can dispatch file notifications and tab changes.
+    if (FindMainWindowByTab(tab) != win || win->CurrentTab() != tab || tab->ctrl != original) {
+        if (ctrl && !IsMainWindowValid(win)) ctrl->cb = nullptr;
+        delete ctrl;
+        return;
+    }
     // We don't allow PDF-repair if it is an autorefresh because
     // a refresh event can occur before the file is finished being written,
     // in which case the repair could fail. Instead, if the file is broken,
     // we postpone the reload until the next autorefresh event
-    if (!ctrl && autoRefresh) {
-        SetFrameTitleForTab(tab, true);
-        HwndSetText(win->hwndFrame, tab->frameTitle);
+    if (!ctrl) {
+        if (autoRefresh) {
+            SetFrameTitleForTab(tab, true);
+            HwndSetText(win->hwndFrame, tab->frameTitle);
+        } else {
+            ShowWarningNotification(win->hwndCanvas, str::FormatTemp(_TRA("Error loading %s"), path), 5000);
+        }
         return;
     }
 
@@ -1369,18 +1416,15 @@ void ReloadDocument(MainWindow* win, bool autoRefresh) {
     LoadArgs args(tab->filePath, win);
     args.showWin = true;
     args.placeWindow = false;
+    CancelCanvasInteraction(win);
+    DeleteOldSelectionInfo(win);
+    PrepareAnnotationReload(tab);
     ReplaceDocumentInCurrentTab(&args, ctrl, fs);
-
-    if (!ctrl) {
+    if (FindMainWindowByTab(tab) != win || tab->ctrl != ctrl) {
         DeleteFileState(fs);
         return;
     }
-
-    // after reload, refresh the annotations list in the edit window
-    // so that it stays in sync with the new engine
-    UpdateAnnotationsList(tab->editAnnotsWindow);
-
-    tab->reloadOnFocus = false;
+    FinishAnnotationReload(tab);
 
     if (gGlobalPrefs->showStartPage) {
         // refresh the thumbnail for this file
@@ -1471,6 +1515,8 @@ static MainWindow* CreateMainWindow() {
         return nullptr;
     }
 
+    // The new frame now has the DPI of its destination monitor.
+    RestoreFrameBounds(hwndFrame, windowPos);
     ReportIf(nullptr != FindMainWindowByHwnd(hwndFrame));
     MainWindow* win = new MainWindow(hwndFrame);
 
@@ -1560,7 +1606,7 @@ MainWindow* CreateAndShowMainWindow(SessionData* data) {
     if (data) {
         windowState = data->windowState;
         Rect rect = ShiftRectToWorkArea(data->windowPos);
-        MoveWindow(win->hwndFrame, rect);
+        RestoreFrameBounds(win->hwndFrame, rect);
         // TODO: also restore data->sidebarDx
     }
 
@@ -1599,8 +1645,8 @@ void DeleteMainWindow(MainWindow* win) {
     ImageList_Destroy((HIMAGELIST)SendMessageW(win->hwndToolbar, TB_GETIMAGELIST, 0, 0));
     DragAcceptFiles(win->hwndCanvas, FALSE);
 
-    ReportIf(win->findThread && WaitForSingleObject(win->findThread, 0) == WAIT_TIMEOUT);
-    ReportIf(win->printThread && WaitForSingleObject(win->printThread, 0) == WAIT_TIMEOUT);
+    AbortFinding(win, true);
+    AbortPrinting(win);
 
     if (win->uiaProvider) {
         // tell UIA to release all objects cached in its store
@@ -1671,6 +1717,10 @@ static void ReloadTab(WindowTab* tab) {
     if (win == nullptr) {
         return;
     }
+    // Our own save may generate multiple notifications, or none. Don't
+    // accidentally suppress the next external change, including off-tab.
+    if (!FileTimeEq(tab->sourceWriteTime, {}) &&
+        FileTimeEq(tab->sourceWriteTime, file::GetModificationTime(tab->filePath))) return;
     tab->reloadOnFocus = true;
     if (tab == win->CurrentTab()) {
         // delay the reload slightly, in case we get another request immediately after this one
@@ -2115,7 +2165,7 @@ void LoadModelIntoTab(WindowTab* tab) {
 
     DisplayModel* dm = win->AsFixed();
     if (dm) {
-        if (tab->canvasRc != win->canvasRc) {
+        if (tab->canvasRc != win->canvasRc || dm->IsResizePreview()) {
             auto viewPort = win->GetViewPortSize();
             win->ctrl->SetViewPortSize(viewPort);
         } else {
@@ -2304,14 +2354,18 @@ static void OnMenuExit() {
     // CloseWindow() must not save the session state every time
     // (or we will end up with just the last window)
     SaveSettings();
+    bool wasDisabled = gDontSaveSettings;
     gDontSaveSettings = true;
 
     // CloseWindow removes the MainWindow from gWindows,
     // so use a stable copy for iteration
     Vec<MainWindow*> toClose = gWindows;
     for (MainWindow* win : toClose) {
+        if (!IsMainWindowValid(win)) continue;
         CloseWindow(win, true, false);
+        if (IsMainWindowValid(win)) break; // cancelled, leave the other windows open
     }
+    if (!gWindows.empty()) gDontSaveSettings = wasDisabled;
 }
 
 // closes a document inside a MainWindow and optionally turns it into
@@ -2319,6 +2373,7 @@ static void OnMenuExit() {
 // into the tab right afterwards and ReplaceDocumentInCurrentTab would revert
 // the UI disabling afterwards anyway)
 static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool deleteModel) {
+    if (deleteModel) CancelCanvasInteraction(win);
     bool wasntFixed = !win->AsFixed();
     if (win->AsChm()) {
         win->AsChm()->RemoveParentHwnd();
@@ -2326,6 +2381,7 @@ static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool 
     ClearTocBox(win);
     AbortFinding(win, true);
 
+    if (win->annotationBeingDragged) CancelDrag(win);
     win->linkOnLastButtonDown = nullptr;
     win->annotationUnderCursor = nullptr;
 
@@ -2340,6 +2396,9 @@ static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool 
     }
     if (deleteModel) {
         if (currentTab) {
+            DeleteOldSelectionInfo(win);
+            currentTab->sourceWriteTime = {};
+            currentTab->reloadOnFocus = false;
             delete currentTab->ctrl;
             currentTab->ctrl = nullptr;
             FileWatcherUnsubscribe(currentTab->watcher);
@@ -2419,35 +2478,37 @@ static void ShowSaveAnnotationError(ShowErrorData* d, const char* err) {
     ShowSavedAnnotationsFailedNotification(tab->win->hwndCanvas, path, err);
 }
 
-bool SaveAnnotationsToExistingFile(WindowTab* tab) {
-    if (!tab) {
+static bool WriteAnnotationFile(WindowTab* tab, const char* destination) {
+    auto engine = tab->GetEngine();
+    if (!EngineHasUnsavedAnnotations(engine)) return false;
+    const char* path = destination ? destination : engine->FilePath();
+    if (!destination && !FileTimeEq(tab->sourceWriteTime, {}) &&
+        !FileTimeEq(tab->sourceWriteTime, file::GetModificationTime(path)) && !EngineMupdfMatchesFile(engine)) {
+        ShowWarningNotification(tab->win->hwndCanvas, Mo::local("File changed on disk",
+            "文件已在外部更改。为保留两个版本，请将标注另存为新的 PDF。",
+            "The file changed on disk. Save the annotated PDF under a new name to keep both versions."), 0);
         return false;
     }
-    DisplayModel* dm = tab->AsFixed();
-    if (!dm) {
-        return false;
-    }
-    EngineBase* engine = dm->GetEngine();
-    const char* path = engine->FilePath();
-    tab->ignoreNextAutoReload = true;
     ShowErrorData data{tab, path};
     auto fn = MkFunc1(ShowSaveAnnotationError, &data);
-    bool ok = EngineMupdfSaveUpdated(engine, nullptr, fn);
-    if (!ok) {
-        tab->ignoreNextAutoReload = false;
-        return false;
+    if (!EngineMupdfSaveUpdated(engine, destination, fn)) return false;
+    if (!destination) {
+        tab->sourceWriteTime = file::GetModificationTime(path);
+        tab->reloadOnFocus = false;
     }
-    ShowSavedAnnotationsNotification(tab->win->hwndCanvas, path);
+    return true;
+}
 
-    // have to re-open edit annotations window because the current has
-    // a reference to deleted Engine
-    bool hadEditAnnotations = CloseAndDeleteEditAnnotationsWindow(tab);
-    ReloadDocument(tab->win, false);
-    if (hadEditAnnotations) {
-        // TODO: improve by remembering which annotation was selected and restoring it after reload
-        ShowEditAnnotationsWindow(tab, nullptr);
-    }
+static bool SaveAnnotationsAs(WindowTab* tab, bool reopen);
 
+bool SaveAnnotationsToExistingFile(WindowTab* tab) {
+    if (!tab || !tab->AsFixed() || tab->askedToSaveAnnotations) return false;
+    if (!file::Exists(tab->filePath)) return SaveAnnotationsAs(tab, true);
+    if (!WriteAnnotationFile(tab, nullptr)) return false;
+    auto win = tab->win;
+    ShowSavedAnnotationsNotification(win->hwndCanvas, tab->filePath);
+    if (win->CurrentTab() == tab) ReloadDocument(win, false);
+    else tab->reloadOnFocus = true;
     return true;
 }
 
@@ -2463,25 +2524,22 @@ static void InvokeInverseSearch(WindowTab* tab) {
     OnInverseSearch(win, pt.x, pt.y);
 }
 
-// returns true if saved successully
-bool SaveAnnotationsToMaybeNewPdfFile(WindowTab* tab) {
-    if (!tab) {
-        return false;
-    }
+// Closing a background tab must never replace the document in the active one.
+static bool SaveAnnotationsAs(WindowTab* tab, bool reopen) {
+    if (!tab || !tab->AsFixed() || tab->askedToSaveAnnotations || !EngineHasUnsavedAnnotations(tab->GetEngine())) return false;
+    auto win = tab->win;
+    auto original = tab->ctrl;
     WCHAR dstFileName[MAX_PATH + 1]{};
 
-    OPENFILENAME ofn{};
+    OPENFILENAMEW ofn{};
     str::Str fileFilter(256);
     fileFilter.Append(_TRA("PDF documents"));
     fileFilter.Append("\1*.pdf\1");
+    fileFilter.Append(_TRA("All files"));
     fileFilter.Append("\1*.*\1");
     str::TransCharsInPlace(fileFilter.CStr(), "\1", "\0");
-    TempWStr fileFilterW = ToWStrTemp(fileFilter);
-
-    // TODO: automatically construct "foo.pdf" => "foo Copy.pdf"
-    EngineBase* engine = tab->AsFixed()->GetEngine();
-    char* srcFileName = str::Dup(engine->FilePath());
-    str::BufSet(dstFileName, dimof(dstFileName), srcFileName);
+    AutoFreeWStr fileFilterW = strconv::Utf8ToWStr(fileFilter.CStr(), fileFilter.Size());
+    str::BufSet(dstFileName, dimof(dstFileName), tab->filePath);
 
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = tab->win->hwndFrame;
@@ -2489,56 +2547,36 @@ bool SaveAnnotationsToMaybeNewPdfFile(WindowTab* tab) {
     ofn.nMaxFile = dimof(dstFileName);
     ofn.lpstrFilter = fileFilterW;
     ofn.nFilterIndex = 1;
-    // ofn.lpstrTitle = _TRA("Rename To");
-    // ofn.lpstrInitialDir = initDir;
-    ofn.lpstrDefExt = L".pdf";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
-
+    ofn.lpstrDefExt = L"pdf";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    tab->askedToSaveAnnotations = true;
     bool ok = GetSaveFileNameW(&ofn);
-    if (!ok) {
-        str::Free(srcFileName);
-        return false;
+    if (FindMainWindowByTab(tab) != win) return false;
+    tab->askedToSaveAnnotations = false;
+    if (!ok || tab->ctrl != original) return false;
+    AutoFreeStr newPath = strconv::WStrToUtf8(dstFileName);
+    if (file::Exists(tab->filePath) && path::IsSame(newPath, tab->filePath)) {
+        return reopen ? SaveAnnotationsToExistingFile(tab) : WriteAnnotationFile(tab, nullptr);
     }
-    char* dstFilePath = ToUtf8Temp(dstFileName);
-    bool savingToExisting = str::Eq(dstFilePath, srcFileName);
-    if (savingToExisting) {
-        str::Free(srcFileName);
-        return SaveAnnotationsToExistingFile(tab);
-    }
+    if (!WriteAnnotationFile(tab, newPath)) return false;
+    if (!reopen || win->CurrentTab() != tab) return true;
 
-    ShowErrorData data{tab, dstFilePath};
-    auto fn = MkFunc1(ShowSaveAnnotationError, &data);
-    ok = EngineMupdfSaveUpdated(engine, dstFilePath, fn);
-    if (!ok) {
-        str::Free(srcFileName);
-        return false;
-    }
-
-    // have to re-open edit annotations window because the current has
-    // a reference to deleted Engine
+    // LoadDocument loads the new controller before releasing the old one.
+    // Save As keeps the original file and its history entry intact.
     bool hadEditAnnotations = CloseAndDeleteEditAnnotationsWindow(tab);
-
-    auto win = tab->win;
     UpdateTabFileDisplayStateForTab(tab);
-    CloseDocumentInCurrentTab(win, true, true);
     HwndSetFocus(win->hwndFrame);
-
-    char* newPath = path::NormalizeTemp(dstFilePath);
-    // TODO: this should be 'duplicate FileInHistory"
-    RenameFileInHistory(srcFileName, newPath);
-    str::Free(srcFileName);
-
     LoadArgs args(newPath, win);
     args.forceReuse = true;
     LoadDocument(&args);
-
+    if (FindMainWindowByTab(tab) != win || win->CurrentTab() != tab) return true;
     ShowSavedAnnotationsNotification(win->hwndCanvas, newPath);
-    if (hadEditAnnotations) {
-        // TODO: improve by remembering which annotation was selected and restoring it after reload
-        // could do it by index
-        ShowEditAnnotationsWindow(tab, nullptr);
-    }
+    if (hadEditAnnotations && tab->AsFixed()) ShowEditAnnotationsWindow(tab, nullptr);
     return true;
+}
+
+bool SaveAnnotationsToMaybeNewPdfFile(WindowTab* tab) {
+    return SaveAnnotationsAs(tab, true);
 }
 
 enum class SaveChoice {
@@ -2553,7 +2591,7 @@ SaveChoice ShouldSaveAnnotationsDialog(HWND hwndParent, const char* filePath) {
     TempStr mainInstrA = str::FormatTemp(_TRA("Unsaved annotations in '%s'"), fileName);
     TempWStr mainInstr = ToWStrTemp(mainInstrA);
     auto content = _TRA("Save annotations?");
-    if (!IsUIRtl() && str::Len(mainInstrA)<135) {
+    if (!IsUIRtl()) {
         auto question=str::FormatTemp("%s\n%s",mainInstrA,content);
         switch(MoConfirmAnnotations(hwndParent,question)){
             case IDOK: return SaveChoice::SaveExisting;
@@ -2632,12 +2670,9 @@ static bool MaybeSaveAnnotations(WindowTab* tab) {
     if (!tab) {
         return true;
     }
-    // TODO: hacky because CloseCurrentTab() can call CloseWindow() and
-    // they both ask to save annotations
-    // Could determine in CloseCurrentTab() if will CloseWindow() and
-    // not ask
+    // Do not allow a nested close to discard a pending confirmation.
     if (tab->askedToSaveAnnotations) {
-        return true;
+        return false;
     }
 
     DisplayModel* dm = tab->AsFixed();
@@ -2650,16 +2685,8 @@ static bool MaybeSaveAnnotations(WindowTab* tab) {
     if (IsStressTesting()) {
         return true;
     }
-    // if the file no longer exists (e.g. USB removed, network drive disconnected),
-    // don't try to access it - engine uses memory-mapped I/O and accessing
-    // pages of a gone file causes EXCEPTION_IN_PAGE_ERROR
-    auto filePath = dm->GetFilePath();
-    if (!file::Exists(filePath)) {
-        logf("MaybeSaveAnnotations: file '%s' no longer exists, skipping\n", filePath);
-        return true;
-    }
-    bool shouldConfirm = EngineHasUnsavedAnnotations(engine);
-    if (!shouldConfirm) {
+    // Dirty state is in memory. A missing original must not silently discard edits.
+    if (!EngineHasUnsavedAnnotations(engine)) {
         return true;
     }
     tab->askedToSaveAnnotations = true;
@@ -2668,29 +2695,23 @@ static bool MaybeSaveAnnotations(WindowTab* tab) {
     auto choice = ShouldSaveAnnotationsDialog(win->hwndFrame, path);
     // the dialog pumps messages; during that, the window can be destroyed
     // (e.g. WM_CLOSE from plugin host) which frees win and tab
-    if (!IsMainWindowValid(win)) {
-        return true;
-    }
+    if (FindMainWindowByTab(tab) != win) return false;
+    // A failed save or cancelled Save As must leave this tab recoverable.
+    tab->askedToSaveAnnotations = false;
+    if (tab->AsFixed() != dm) return false;
     switch (choice) {
         case SaveChoice::Discard:
             return true;
-        case SaveChoice::SaveNew: {
-            bool didSave = SaveAnnotationsToMaybeNewPdfFile(tab);
-            return didSave;
-        }
-        case SaveChoice::SaveExisting: {
-            // const char* path = engine->FileName();
-            ShowErrorData data{tab, path};
-            auto fn = MkFunc1(ShowSaveAnnotationError, &data);
-            bool ok = EngineMupdfSaveUpdated(engine, nullptr, fn);
-        } break;
+        case SaveChoice::SaveNew:
+            return SaveAnnotationsAs(tab, false);
+        case SaveChoice::SaveExisting:
+            return file::Exists(tab->filePath) ? WriteAnnotationFile(tab, nullptr) : SaveAnnotationsAs(tab, false);
         case SaveChoice::Cancel:
-            tab->askedToSaveAnnotations = false;
             return false;
         default:
             ReportIf(true);
     }
-    return true;
+    return false;
 }
 
 void CloseTab(WindowTab* tab, bool quitIfLast) {
@@ -2706,10 +2727,8 @@ void CloseTab(WindowTab* tab, bool quitIfLast) {
     RemoveNotificationsForGroup(win->hwndCanvas, kNotifAnnotation);
     RemoveNotificationsForGroup(win->hwndCanvas, kNotifZoom);
 
-    RememberRecentlyClosedDocument(tab->filePath);
-
-    // TODO: maybe should have a way to over-ride this for unconditional close?
-    bool canClose = MaybeSaveAnnotations(tab);
+    // CloseWindow owns the confirmation for the last tab.
+    bool canClose = win->TabCount() == 1 || MaybeSaveAnnotations(tab);
     if (!canClose) {
         return;
     }
@@ -2717,10 +2736,7 @@ void CloseTab(WindowTab* tab, bool quitIfLast) {
     // During message pumping, the window might be destroyed
     // (e.g., WM_DESTROY from a plugin host). If so, everything
     // is already cleaned up by the reentrant CloseWindow().
-    if (!IsMainWindowValid(win)) {
-        return;
-    }
-
+    if (FindMainWindowByTab(tab) != win) return;
     int tabCount = win->TabCount();
     if (tabCount == 1 || (tabCount == 0 && quitIfLast)) {
         if (CanCloseWindow(win)) {
@@ -2729,6 +2745,7 @@ void CloseTab(WindowTab* tab, bool quitIfLast) {
         }
     } else {
         ReportIf(gPluginMode && !gWindows.Contains(win));
+        RememberRecentlyClosedDocument(tab->filePath);
         RemoveTab(tab);
         // RemoveTab -> LoadModelIntoTab can pump messages, potentially destroying win
         // and its cbHandler. Since tab was already removed from win's tab list,
@@ -2790,12 +2807,13 @@ bool CanCloseWindow(MainWindow* win) {
         return false;
     }
 
-    if (win->printThread && !win->printCanceled && WaitForSingleObject(win->printThread, 0) == WAIT_TIMEOUT) {
+    if (win->printThread && win->printCancellation && !win->printCancellation->IsAborted() &&
+        WaitForSingleObject(win->printThread, 0) == WAIT_TIMEOUT) {
         UINT flags = MB_ICONEXCLAMATION | MB_YESNO | MbRtlReadingMaybe();
         auto caption = _TRA("Printing in progress.");
         auto msg = _TRA("Printing is still in progress. Abort and quit?");
         int res = MoConfirm(win->hwndFrame, msg, caption, flags);
-        if (IDNO == res) {
+        if (res != IDYES || !IsMainWindowValid(win)) {
             return false;
         }
     }
@@ -2808,7 +2826,7 @@ bool CanCloseWindow(MainWindow* win) {
    case it switches to empty window and disables the "File\Close"
    menu item. */
 void CloseWindow(MainWindow* win, bool quitIfLast, bool forceClose) {
-    if (!win) {
+    if (!win || (win->isBeingClosed && !forceClose)) {
         return;
     }
     logf("CloseWindow: win: 0x%p, hwndFrame: 0x%x, quitIfLast: %d, forceClose: %d\n", win, win->hwndFrame,
@@ -2831,7 +2849,7 @@ void CloseWindow(MainWindow* win, bool quitIfLast, bool forceClose) {
 
     for (auto& tab : win->Tabs()) {
         if (tab->AsFixed()) {
-            tab->AsFixed()->pauseRendering = true;
+            AtomicBoolSet(&tab->AsFixed()->pauseRendering, true);
         }
     }
 
@@ -2839,33 +2857,21 @@ void CloseWindow(MainWindow* win, bool quitIfLast, bool forceClose) {
         ExitFullScreen(win);
     }
 
-    bool canCloseWindow = true;
     for (auto& tab : win->Tabs()) {
-        bool canCloseTab = MaybeSaveAnnotations(tab);
-        if (!canCloseTab) {
-            canCloseWindow = false;
-        }
-        // MaybeSaveAnnotations() can show a dialog that pumps messages.
-        // During message pumping, the window might be destroyed by a
-        // reentrant CloseWindow() call (e.g., from WM_DESTROY).
-        if (!IsMainWindowValid(win)) {
+        if (win->GetTabIdx(tab) < 0) continue;
+        bool proceed = MaybeSaveAnnotations(tab);
+        if (!IsMainWindowValid(win)) return;
+        if (!proceed) {
+            win->isBeingClosed = false;
+            for (auto t : win->Tabs()) {
+                if (t->AsFixed()) AtomicBoolSet(&t->AsFixed()->pauseRendering, false);
+            }
+            win->RedrawAll();
             return;
         }
     }
-
-    // TODO: should be more intelligent i.e. close the tabs we can and only
-    // leave those where user cancelled closing
-    // would have to remember a list of tabs to not close above
-    // if list not empty, only close the tabs not on the list
-    if (!canCloseWindow) {
-        win->isBeingClosed = false;
-        for (auto& tab : win->Tabs()) {
-            if (tab->AsFixed()) {
-                tab->AsFixed()->pauseRendering = false;
-            }
-        }
-        return;
-    }
+    if (win->TabCount() == 1) RememberRecentlyClosedDocument(win->GetTab(0)->filePath);
+    CancelCanvasInteraction(win);
 
     bool lastWindow = (1 == gWindows.size());
     // RememberDefaultWindowPosition becomes a no-op once the window is hidden
@@ -2895,7 +2901,7 @@ void CloseWindow(MainWindow* win, bool quitIfLast, bool forceClose) {
     }
 
     if (lastWindow && quitIfLast) {
-        int nWindows = gWindows.size();
+        int nWindows = gWindows.Size();
         logf("Calling PostQuitMessage() in CloseWindow() because closing lastWindow, nWindows: %d\n", nWindows);
         ReportDebugIf(nWindows != 0);
         PostQuitMessage(0);
@@ -3131,15 +3137,16 @@ static void DeleteCurrentFile(MainWindow* win) {
     if (gPluginMode) {
         return;
     }
-    auto* ctrl = win->ctrl;
-    const char* path = str::DupTemp(ctrl->GetFilePath());
+    auto tab = win->CurrentTab();
+    AutoFreeStr path = str::Dup(win->ctrl->GetFilePath());
     // this happens e.g. for embedded documents and directories
     if (!file::Exists(path)) {
         return;
     }
     CloseCurrentTab(win, false);
-    file::DeleteFileToTrash(path);
-    gFileHistory.MarkFileInexistent(path, true);
+    // Cancelling a save, a print job or the close itself keeps this tab live.
+    if (FindMainWindowByTab(tab)) return;
+    if (file::DeleteFileToTrash(path)) gFileHistory.MarkFileInexistent(path, true);
 }
 
 static void RenameCurrentFile(MainWindow* win) {
@@ -3153,12 +3160,18 @@ static void RenameCurrentFile(MainWindow* win) {
         return;
     }
 
+    WindowTab* tab = win->CurrentTab();
+    if (!tab || tab->askedToSaveAnnotations) return;
     auto* ctrl = win->ctrl;
-    const char* srcPath = str::DupTemp(ctrl->GetFilePath());
+    AutoFreeStr srcPath = str::Dup(ctrl->GetFilePath());
     // this happens e.g. for embedded documents and directories
     if (!file::Exists(srcPath)) {
         return;
     }
+    // Resolve edits first. A subsequent Save As must never accidentally
+    // choose the very same destination as a pending rename.
+    if (!MaybeSaveAnnotations(tab) || FindMainWindowByTab(tab) != win ||
+        win->CurrentTab() != tab || tab->ctrl != ctrl) return;
 
     // Prepare the file filters (use \1 instead of \0 so that the
     // double-zero terminated string isn't cut by the string handling
@@ -3180,7 +3193,7 @@ static void RenameCurrentFile(MainWindow* win) {
         dstFilePathW[idx] = '\0';
     }
 
-    WCHAR* srcPathW = ToWStrTemp(srcPath);
+    AutoFreeWStr srcPathW = strconv::Utf8ToWStr(srcPath);
     WCHAR* initDir = path::GetDirTemp(srcPathW);
 
     OPENFILENAME ofn{};
@@ -3195,20 +3208,22 @@ static void RenameCurrentFile(MainWindow* win) {
     ofn.lpstrTitle = ToWStrTemp(s);
     ofn.lpstrInitialDir = initDir;
     ofn.lpstrDefExt = defExtW + 1;
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
 
+    tab->askedToSaveAnnotations = true;
     ok = GetSaveFileNameW(&ofn);
-    if (!ok) {
-        return;
-    }
+    if (FindMainWindowByTab(tab) != win) return;
+    tab->askedToSaveAnnotations = false;
+    if (!ok || win->CurrentTab() != tab || tab->ctrl != ctrl) return;
     TempStr dstFilePath = ToUtf8Temp(dstFilePathW);
-    TempStr dstPathNormalized = path::NormalizeTemp(dstFilePath);
+    AutoFreeStr dstPathNormalized = str::Dup(path::NormalizeTemp(dstFilePath));
     TempStr srcPathNormalized = path::NormalizeTemp(srcPath);
     if (path::IsSame(srcPathNormalized, dstPathNormalized)) {
         return;
     }
 
-    UpdateTabFileDisplayStateForTab(win->CurrentTab());
+    CloseAndDeleteEditAnnotationsWindow(tab);
+    UpdateTabFileDisplayStateForTab(tab);
     CloseDocumentInCurrentTab(win, true, true);
     HwndSetFocus(win->hwndFrame);
 
@@ -3614,6 +3629,12 @@ constexpr int kSplitterDy = 4;
 constexpr int kSidebarMinDx = 150;
 constexpr int kTocMinDy = 100;
 
+static int MaxSidebarWidth(MainWindow* win, int frameWidth) {
+    // Leave room for home navigation or a usable document viewport.
+    int canvasMin = DpiScale(win->hwndFrame, win->IsCurrentTabAbout() ? 450 : 350);
+    return std::min(frameWidth / 2, std::max(kSidebarMinDx, frameWidth - kSplitterDx - canvasMin));
+}
+
 static void RelayoutFrame(MainWindow* win, bool updateToolbars = true, int sidebarDx = -1) {
     Rect rc = ClientRect(win->hwndFrame);
     // don't relayout while the window is minimized
@@ -3673,11 +3694,10 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars = true, int sideb
     if(win->hwndReBar && (bool)(GetWindowLongW(win->hwndReBar,GWL_STYLE) & WS_VISIBLE)!=showMoToolbar)
         ShowWindow(win->hwndReBar,showMoToolbar?SW_SHOWNOACTIVATE:SW_HIDE);
     if (showMoToolbar) {
-        if (updateToolbars) {
-            Rect rcRebar = WindowRect(win->hwndReBar);
+        Rect rcRebar = WindowRect(win->hwndReBar);
+        if (updateToolbars && (!win->liveResize || rcRebar.dx != rc.dx)) {
             dh.SetWindowPos(win->hwndReBar, nullptr, rc.x, rc.y, rc.dx, rcRebar.dy, SWP_NOZORDER);
         }
-        Rect rcRebar = WindowRect(win->hwndReBar);
         rc.y += rcRebar.dy;
         rc.dy -= rcRebar.dy;
     }
@@ -3689,6 +3709,10 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars = true, int sideb
     bool resizeCanvas = !resizing || win->canvasRc.dx != rc.dx - sidebarDx - kSplitterDx;
     auto placePane = [&](HWND h, Rect r) {
         UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER;
+        if (win->liveResize && !resizing) {
+            if (ChildPosWithinParent(h) == r) return;
+            if (h == win->hwndCanvas) flags |= SWP_NOCOPYBITS;
+        }
         if (resizing) flags |= SWP_NOCOPYBITS | SWP_NOREDRAW;
         dh.SetWindowPos(h, nullptr, r.x, r.y, r.dx, r.dy, flags);
     };
@@ -3702,10 +3726,8 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars = true, int sideb
             // TODO: use saved sidebarDx from saved preferences?
             toc.dx = rc.dx / 4;
         }
-        // make sure that the sidebar is never too wide or too narrow
-        // note: requires that the main frame is at least 2 * kSidebarMinDx
-        //       wide (cf. OnFrameGetMinMaxInfo)
-        toc.dx = limitValue(toc.dx, kSidebarMinDx, rc.dx / 2);
+        int maxDx = MaxSidebarWidth(win, rc.dx);
+        toc.dx = std::clamp(toc.dx, std::min(kSidebarMinDx, maxDx), maxDx);
 
         toc.dy = 0;
         if (tocVisible) {
@@ -3766,7 +3788,7 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars = true, int sideb
     // TODO: if a document with ToC and a broken document are loaded
     //       and the first document is closed with the ToC still visible,
     //       we have tocVisible but !win->ctrl
-    if (tocVisible && win->ctrl) {
+    if (!win->liveResize && tocVisible && win->ctrl) {
         // the ToC selection may change due to resizing
         // (and SetSidebarVisibility relies on this for initialization)
         UpdateTocSelection(win, win->ctrl->CurrentPageNo());
@@ -4369,6 +4391,9 @@ static bool FrameOnKeydown(MainWindow* win, WPARAM key, LPARAM lp) {
 
     bool isCtrl = IsCtrlPressed();
     bool isShift = IsShiftPressed();
+    if (isCtrl && key == 'Z' && GetFocus() != win->hwndPageEdit && GetFocus() != win->hwndFindEdit) {
+        return Mo::replayMark(win, isShift);
+    }
 #if 0
     if (win->tabsVisible && isCtrl && VK_TAB == key) {
         TabsOnCtrlTab(win, isShift);
@@ -4462,6 +4487,7 @@ static WCHAR SingleCharLowerW(WCHAR c) {
 }
 
 static void OnFrameKeyEsc(MainWindow* win) {
+    if (Mo::exitPen(win)) return;
     if (AbortFinding(win, true)) {
         return;
     }
@@ -4575,8 +4601,8 @@ Annotation* MakeAnnotationsFromSelection(WindowTab* tab, AnnotCreateArgs* args) 
         args->content = GetSelectedTextTemp(tab, "\r\n", isTextOnlySelection);
     }
 
-    int nCreated = 0;
     Annotation* annot = nullptr;
+    args->batch = NextAnnotationBatch(engine);
     for (auto pageNo : pageNos) {
         Vec<RectF> rects;
         for (auto& sel : *s) {
@@ -4585,13 +4611,14 @@ Annotation* MakeAnnotationsFromSelection(WindowTab* tab, AnnotCreateArgs* args) 
             }
             rects.Append(sel.rect);
         }
-        annot = EngineMupdfCreateAnnotation(engine, pageNo, PointF{}, args);
-        if (!annot) {
-            // TODO: leaking if created annots before
+        auto pageArgs = *args;
+        pageArgs.selection = &rects;
+        auto created = EngineMupdfCreateAnnotation(engine, pageNo, PointF{}, &pageArgs);
+        if (!created) {
+            if (annot) Mo::replayMark(win, false);
             return nullptr;
         }
-        SetQuadPointsAsRect(annot, rects);
-        annot->bounds = GetBounds(annot);
+        annot = created;
     }
     UpdateAnnotationsList(tab->editAnnotsWindow);
 
@@ -4600,8 +4627,7 @@ Annotation* MakeAnnotationsFromSelection(WindowTab* tab, AnnotCreateArgs* args) 
         CopySelectionToClipboard(win);
     }
     DeleteOldSelectionInfo(win, true);
-    MainWindowRerender(win);
-    ToolbarUpdateStateForWindow(win, true);
+    RefreshAnnotationPages(tab);
     return annot;
 }
 
@@ -4725,7 +4751,7 @@ static void OnSidebarSplitterMove(Splitter::MoveEvent* ev) {
     MainWindow* win = FindMainWindowByHwnd(hwnd);
 
     if (!win) return;
-    int maxDx = ClientRect(win->hwndFrame).dx / 2;
+    int maxDx = MaxSidebarWidth(win, ClientRect(win->hwndFrame).dx);
     if (maxDx < kSidebarMinDx) return;
     int sidebarDx = std::clamp(ev->pos.x, kSidebarMinDx, maxDx);
     HWND sidebar = win->tocVisible ? win->hwndTocBox : win->hwndFavBox;
@@ -5516,9 +5542,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (cmdId == CmdCloseTabsToTheLeft) {
                 toClose = toCloseLeft;
             }
-            for (WindowTab* t : toClose) {
-                CloseTab(t, false);
-            }
+            CloseTabs(win, toClose);
         } break;
 
         case CmdExit:
@@ -5959,6 +5983,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdToggleShowAnnotations:
             if (tab) {
+                Mo::exitPen(win);
                 tab->hideAnnotations = !tab->hideAnnotations;
                 EngineBase* engine = tab->GetEngine();
                 if (engine) {
@@ -5981,6 +6006,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdHideAnnotations:
             if (tab && !tab->hideAnnotations) {
+                Mo::exitPen(win);
                 tab->hideAnnotations = true;
                 EngineBase* engine = tab->GetEngine();
                 if (engine) {
@@ -6273,7 +6299,11 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
     if (!lastCreatedAnnot) {
         return 0;
     }
-    UpdateAnnotationsList(tab->editAnnotsWindow);
+    if (annotType != AnnotationType::Highlight && annotType != AnnotationType::Underline &&
+        annotType != AnnotationType::Squiggly && annotType != AnnotationType::StrikeOut) {
+        RefreshAnnotationPages(tab);
+        UpdateAnnotationsList(tab->editAnnotsWindow);
+    }
 
     EditAnnotFocus focusTarget = EditAnnotFocus::Default;
     if (GetCommandBoolArg(cmd, kCmdArgFocusEdit, false)) {
@@ -6293,8 +6323,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
         case AnnotationType::Squiggly:
         case AnnotationType::StrikeOut:
         case AnnotationType::Underline: {
-            MainWindowRerender(win);
-            ToolbarUpdateStateForWindow(win, false);
+            // MakeAnnotationsFromSelection already refreshed the canvas and toolbar.
             return 0;
         }
         case AnnotationType::FreeText: {
@@ -6309,18 +6338,21 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
     return 0;
 }
 
-// minimum size of the window
-constexpr LONG kWinMinDx = 500;
-constexpr LONG kWinMinDy = 320;
-
-static LRESULT OnFrameGetMinMaxInfo(MINMAXINFO* info) {
-    // limit windows min width to prevent render loop when siderbar is too big
-    info->ptMinTrackSize.x = kWinMinDx - kSidebarMinDx + gGlobalPrefs->sidebarDx;
-    info->ptMinTrackSize.y = kWinMinDy;
-    return 0;
-}
-
 HWND gLastActiveFrameHwnd = nullptr;
+
+static constexpr UINT_PTR kFrameResizeTimer = 0x4d5253;
+
+static void FinishFrameResize(MainWindow* win) {
+    if (!win->liveResize) return;
+    KillTimer(win->hwndFrame, kFrameResizeTimer);
+    win->liveResize = false;
+    // A minimized frame keeps its previous canvas bounds. Still commit the
+    // model so restoring to exactly those bounds cannot leave it in preview.
+    win->UpdateCanvasSize(true);
+    if (win->hwndToolbar && win->ctrl && win->ctrl->GetZoomVirtual() < 0)
+        InvalidateRect(win->hwndToolbar, nullptr, FALSE);
+    if (win->tocVisible && win->ctrl) UpdateTocSelection(win, win->ctrl->CurrentPageNo());
+}
 
 LRESULT CALLBACK WndProcMoPDFFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     MainWindow* win = FindMainWindowByHwnd(hwnd);
@@ -6344,9 +6376,28 @@ LRESULT CALLBACK WndProcMoPDFFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // do nothing
             goto InitMouseWheelInfo;
 
+        case WM_ENTERSIZEMOVE:
+            if (win) win->inSizeMove = true;
+            return DefWindowProc(hwnd, msg, wp, lp);
+
+        case WM_EXITSIZEMOVE:
+            if (win && win->inSizeMove) {
+                win->inSizeMove = false;
+                FinishFrameResize(win);
+                RememberDefaultWindowPosition(win);
+            }
+            return DefWindowProc(hwnd, msg, wp, lp);
+
         case WM_SIZE:
             if (win && SIZE_MINIMIZED != wp) {
-                RememberDefaultWindowPosition(win);
+                if (win->inSizeMove && wp == SIZE_RESTORED && !win->presentation && !win->isFullScreen) {
+                    win->liveResize = true;
+                    // Also finish if the user pauses while holding the border.
+                    SetTimer(hwnd, kFrameResizeTimer, 130, nullptr);
+                } else {
+                    FinishFrameResize(win);
+                    RememberDefaultWindowPosition(win);
+                }
                 int dx = LOWORD(lp);
                 int dy = HIWORD(lp);
                 // dbglog::LogF("dx: %d, dy: %d", dx, dy);
@@ -6354,11 +6405,23 @@ LRESULT CALLBACK WndProcMoPDFFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
 
-        case WM_GETMINMAXINFO:
-            return OnFrameGetMinMaxInfo((MINMAXINFO*)lp);
+        case WM_GETMINMAXINFO: {
+            if (!gPluginMode) {
+                auto info = (MINMAXINFO*)lp;
+                const Size size = MinFrameSize(hwnd, GetWorkAreaRect({}, hwnd));
+                info->ptMinTrackSize = {size.dx, size.dy};
+            }
+            return 0;
+        }
+
+        case WM_DPICHANGED:
+            if (win && !gPluginMode && !win->isFullScreen && !win->presentation && !IsZoomed(hwnd) && !IsIconic(hwnd)) {
+                RestoreFrameBounds(hwnd, ToRect(*(RECT*)lp));
+            }
+            return 0;
 
         case WM_MOVE:
-            if (win) {
+            if (win && !win->inSizeMove) {
                 RememberDefaultWindowPosition(win);
             }
             break;
@@ -6554,6 +6617,10 @@ LRESULT CALLBACK WndProcMoPDFFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return OnCopyData(hwnd, wp, lp);
 
         case WM_TIMER:
+            if (win && wp == kFrameResizeTimer) {
+                FinishFrameResize(win);
+                return 0;
+            }
             if (win && win->stressTest) {
                 OnStressTestTimer(win, (int)wp);
             }

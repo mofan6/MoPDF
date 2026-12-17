@@ -8,7 +8,8 @@ struct PulseTarget {HWND hwnd;UINT_PTR id;};
 struct FrameClock {
     HWND dispatch=nullptr;
     HANDLE cancel=nullptr,arm=nullptr,alarm=nullptr,thread=nullptr;
-    PulseTarget items[64]{};
+    static constexpr int capacity=64;
+    PulseTarget items[capacity]{};
     int count=0;bool waiting=false;
     double hz=60.;
     bool contains(HWND h,UINT_PTR id)const{
@@ -23,7 +24,8 @@ struct FrameClock {
     }
     void tick(){
         waiting=false;
-        PulseTarget copy[64];int n=count;
+        PulseTarget copy[capacity];int n=count;
+        HWND repaint[capacity];int pending=0;
         memcpy(copy,items,sizeof(PulseTarget)*n);
         if(n)request();
         for(int i=0;i<n;i++){
@@ -31,7 +33,12 @@ struct FrameClock {
             if(!contains(h,id))continue;
             if(!IsWindow(h)){forget(h,0);continue;}
             SendMessageW(h,WM_TIMER,id,0);
-            if(IsWindow(h)&&IsWindowVisible(h))UpdateWindow(h);
+            if(std::find(repaint,repaint+pending,h)==repaint+pending)repaint[pending++]=h;
+        }
+        // Sample every track first. A window animating two controls only
+        // needs to present the combined dirty area once per pulse.
+        for(int i=0;i<pending;i++){
+            if(IsWindowVisible(repaint[i]))UpdateWindow(repaint[i]);
         }
     }
     static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
@@ -63,7 +70,10 @@ struct FrameClock {
             if(SetWaitableTimer(a->alarm,&wait,0,nullptr,nullptr,FALSE)){
                 if(WaitForMultipleObjects(2,timeout,FALSE,INFINITE)!=WAIT_OBJECT_0+1)break;
             }else Sleep(8);
-            if(!PostMessageW(a->dispatch,frameMessage,0,0))break;
+            // A full UI queue must not permanently strand waiting=true.
+            while(!PostMessageW(a->dispatch,frameMessage,0,0)){
+                if(WaitForSingleObject(a->cancel,8)!=WAIT_TIMEOUT)return 0;
+            }
         }
         return 0;
     }
@@ -98,8 +108,9 @@ static LRESULT CALLBACK observeFrame(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id
 bool animate(HWND h,UINT_PTR id){
     if(!h)return false;
     if(frames.contains(h,id))return true;
-    if(frames.count>=64||!frames.init(h)||!SetWindowSubclass(h,observeFrame,watchID,0))
+    if(frames.count>=FrameClock::capacity||!frames.init(h)||!SetWindowSubclass(h,observeFrame,watchID,0))
         return SetTimer(h,id,USER_TIMER_MINIMUM,nullptr)!=0;
+    KillTimer(h,id); // retire a fallback timer if a slot became available
     frames.items[frames.count++]={h,id};
     frames.request();return true;
 }

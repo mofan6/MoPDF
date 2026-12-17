@@ -733,13 +733,14 @@ bool Delete(const char* filePathA) {
 bool DeleteFileToTrash(const char* path) {
     TempWStr pathW = ToWStrTemp(path);
     auto n = str::Len(pathW) + 2;
-    WCHAR* pathDoubleTerminated = AllocArrayTemp<WCHAR>(n);
-    str::BufSet(pathDoubleTerminated, (int)n, pathW);
+    AutoFreeWStr pathDoubleTerminated = AllocArray<WCHAR>(n);
+    str::BufSet(pathDoubleTerminated.Get(), (int)n, pathW);
+    pathDoubleTerminated.Get()[n - 1] = 0;
     FILEOP_FLAGS flags = FOF_NO_UI | FOF_ALLOWUNDO;
     uint op = FO_DELETE;
     SHFILEOPSTRUCTW shfo = {nullptr, op, pathDoubleTerminated, nullptr, flags, FALSE, nullptr, nullptr};
     int res = SHFileOperationW(&shfo);
-    return res == 0;
+    return res == 0 && !shfo.fAnyOperationsAborted;
 }
 
 bool Copy(const char* dst, const char* src, bool dontOverwrite) {

@@ -7,10 +7,15 @@ import argparse
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--arch',choices=['x86','x64','arm64'],default='x64')
 parser.add_argument('--rebuild',action='store_true')
+checks=parser.add_mutually_exclusive_group()
+checks.add_argument('--test',action='store_true',help='Build and run the utility tests')
+checks.add_argument('--test-reader',action='store_true',help='Build and run the reader regression tests')
 args=parser.parse_args()
+testing=args.test or args.test_reader
 arch=args.arch
 platform={'x64':'x64','x86':'Win32','arm64':'ARM64'}[arch]
 out=Path('../out')/('mopdf' if arch=='x64' else 'mopdf-'+arch)
+if args.test:out=Path('../out')/('tests-'+arch)
 out.mkdir(parents=True,exist_ok=True)
 tools=Path(os.environ.get('MOPDF_MSVC_ROOT',src.parent/'msvc'))
 if (tools/'VC').exists() and not os.environ.get('VCToolsInstallDir'):
@@ -34,7 +39,7 @@ def run(cmd):
         return False
     return True
 headers=max(f.stat().st_mtime for f in (src/'src').rglob('*') if f.suffix in ('.h','.hpp'))
-sourceHeaders={'MoPDF':headers,'utils':headers}
+sourceHeaders={'MoPDF':headers,'utils':headers,'test_util':headers}
 homeHeaders=max(f.stat().st_mtime for f in (src/'src').glob('Mo*.inl'))
 def make(job):
     f,obj,cmd=job
@@ -43,7 +48,9 @@ def make(job):
     if not good:obj.unlink(missing_ok=True)
     return good
 jobs=[];groups={};libs=[]
-for name in 'zlib dav1d libdjvu libwebp libheif unrar unarrlib chm mupdf-libs mupdf utils MoPDF'.split():
+target='test_util' if args.test else 'MoPDF'
+projects=[] if args.test else 'zlib dav1d libdjvu libwebp libheif unrar unarrlib chm mupdf-libs mupdf utils'.split()
+for name in [*projects,target]:
     project=ET.fromstring(Path(name+'.vcxproj').read_text(encoding='utf-8-sig').replace(' xmlns="http://schemas.microsoft.com/developer/msbuild/2003"',''))
     cfg=next(i for i in project.findall('ItemDefinitionGroup') if active(i))
     cc=cfg.find('ClCompile')
@@ -70,7 +77,12 @@ for name in 'zlib dav1d libdjvu libwebp libheif unrar unarrlib chm mupdf-libs mu
         assert f.exists(),f
         jobs.append((f,obj,cmd));objs.append(obj)
     groups[name]=objs
-    if name=='MoPDF':
+    if name==target:
+        if args.test_reader:
+            f=Path('../src/testcode/ReaderRegression.cpp')
+            obj=objdir/'ReaderRegression.obj'
+            jobs.append((f,obj,flags+['/I../src','/Fo'+str(obj),str(f)]))
+            objs.append(obj)
         res=out/'MoPDF.res'
         rc=['rc.exe','/nologo','/fo',str(res),]+([] if arch=='x86' else ['/d_WIN64'])+common+['../src/MoPDF.rc']
         link=cfg.find('Link')
@@ -87,18 +99,28 @@ with futures.ThreadPoolExecutor(max_workers=min(12,os.cpu_count() or 4)) as pool
             for t in tasks:t.cancel()
             break
 if errors:sys.exit(1)
-if not run(rc):sys.exit(1)
+if not args.test and not run(rc):sys.exit(1)
 for name,objs in groups.items():
-    if name=='MoPDF':break
+    if name==target:break
     lib=out/(name+'.lib')
     if not lib.exists() or any(obj.stat().st_mtime>lib.stat().st_mtime for obj in objs):
         rsp=out/(name+'.rsp')
         rsp.write_text('\n'.join(map(str,objs)))
         if not run(['lib.exe','/nologo','/out:'+str(lib),'@'+str(rsp)]):sys.exit(1)
     libs.append(lib)
-rsp=out/'app.rsp'
-rsp.write_text('\n'.join(map(str,groups['MoPDF']+libs+[res])))
-exe=out/'MoPDF.exe'
-if not run(['link.exe','/nologo','/manifest:no','/incremental:no','/OPT:REF','/OPT:ICF','/DYNAMICBASE','/NXCOMPAT',*(['/HIGHENTROPYVA'] if arch!='x86' else ['/LARGEADDRESSAWARE']),'/MACHINE:'+arch,'/SUBSYSTEM:WINDOWS','/ENTRY:WinMainCRTStartup','/OUT:'+str(exe),'@'+str(rsp)]+ld+'kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib'.split()):sys.exit(1)
+objects=groups[target]
+if args.test_reader:
+    out=Path('../out')/('tests-'+arch)
+    out.mkdir(parents=True,exist_ok=True)
+    target='reader_tests'
+rsp=out/('reader.rsp' if args.test_reader else 'app.rsp')
+rsp.write_text('\n'.join(map(str,objects+libs+([] if args.test else [res]))))
+exe=out/(target+'.exe')
+entry=['/SUBSYSTEM:CONSOLE'] if testing else ['/SUBSYSTEM:WINDOWS','/ENTRY:WinMainCRTStartup']
+if not run(['link.exe','/nologo','/manifest:no','/incremental:no','/OPT:REF','/OPT:ICF','/DYNAMICBASE','/NXCOMPAT',*(['/HIGHENTROPYVA'] if arch!='x86' else ['/LARGEADDRESSAWARE']),'/MACHINE:'+arch,*entry,'/OUT:'+str(exe),'@'+str(rsp)]+ld+'kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib'.split()):sys.exit(1)
+if testing:
+    result=sp.run([str(exe)],stdout=sp.PIPE,stderr=sp.STDOUT,creationflags=sp.CREATE_NO_WINDOW)
+    print(result.stdout.decode('utf8','replace').rstrip())
+    sys.exit(result.returncode)
 print(exe.resolve(),exe.stat().st_size,round(time.time()-begin,1))
 

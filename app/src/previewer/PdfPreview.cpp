@@ -96,8 +96,7 @@ class PageRenderer {
     int reqPage = 0;
     float reqZoom = 0.f;
     Size reqSize = {};
-    bool reqAbort = false;
-    AbortCookie* abortCookie = nullptr;
+    RenderCancellation cancellation;
 
     CRITICAL_SECTION currAccess;
     HANDLE thread = nullptr;
@@ -116,8 +115,16 @@ class PageRenderer {
         InitializeCriticalSection(&currAccess);
     }
     ~PageRenderer() {
-        if (thread) {
-            WaitForSingleObject(thread, INFINITE);
+        HANDLE pending = nullptr;
+        {
+            ScopedCritSec scope(&currAccess);
+            pending = thread;
+            thread = nullptr;
+            if (pending) cancellation.Abort();
+        }
+        if (pending) {
+            WaitForSingleObject(pending, INFINITE);
+            CloseHandle(pending);
         }
         delete currBmp;
         DeleteCriticalSection(&currAccess);
@@ -146,13 +153,10 @@ class PageRenderer {
             reqPage = pageNo;
             reqZoom = zoom;
             reqSize = target.Size();
-            reqAbort = false;
+            cancellation.Reset();
             thread = CreateThread(nullptr, 0, RenderThread, this, 0, nullptr);
         } else if (reqPage != pageNo || reqSize != target.Size()) {
-            if (abortCookie) {
-                abortCookie->Abort();
-            }
-            reqAbort = true;
+            cancellation.Abort();
         }
     }
 
@@ -162,15 +166,13 @@ class PageRenderer {
         ScopedCom comScope; // because the engine reads data from a COM IStream
 
         PageRenderer* pr = (PageRenderer*)data;
-        RenderPageArgs args(pr->reqPage, pr->reqZoom, 0, nullptr, RenderTarget::View, &pr->abortCookie);
+        RenderPageArgs args(pr->reqPage, pr->reqZoom, 0, nullptr, RenderTarget::View, &pr->cancellation);
         RenderedBitmap* bmp = pr->engine->RenderPage(args);
-        if (!bmp) {
-            return 0;
-        }
 
         ScopedCritSec scope(&pr->currAccess);
 
-        if (!pr->reqAbort) {
+        bool aborted = pr->cancellation.IsAborted();
+        if (bmp && !aborted) {
             delete pr->currBmp;
             pr->currBmp = bmp;
             pr->currPage = pr->reqPage;
@@ -178,14 +180,14 @@ class PageRenderer {
         } else {
             delete bmp;
         }
-        delete pr->abortCookie;
-        pr->abortCookie = nullptr;
+        pr->cancellation.Reset();
 
         HANDLE th = pr->thread;
         pr->thread = nullptr;
-        PostMessageW(pr->hwnd, kUwmPaintAgain, 0, 0);
-
-        CloseHandle(th);
+        if (th) {
+            if (aborted || bmp) PostMessageW(pr->hwnd, kUwmPaintAgain, 0, 0);
+            CloseHandle(th);
+        }
         DestroyTempAllocator();
         return 0;
     }

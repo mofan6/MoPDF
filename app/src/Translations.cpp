@@ -70,7 +70,7 @@ static void FreeTranslations() {
 
 static void ParseTranslationsTxt(const StrSpan& d, const char* langCode) {
     langCode = str::JoinTemp(langCode, ":");
-    int nLangCode = str::Len(langCode);
+    auto nLangCode = str::Len(langCode);
 
     StrVec lines;
     Split(&lines, d.CStr(), "\n", true);

@@ -181,7 +181,7 @@ struct GlassHost {
         pending=opening=false;
         stop(h,sheetClock);
         if(!dismissed){
-            if(!perPixel&&!child&&!framed)RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+            if(!perPixel&&!child&&!framed)RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
             setOpacity(255);
         }
         software.image.reset();
@@ -440,13 +440,25 @@ static Surface* retainedFrame(HWND h){
 }
 // For single-surface popups draw into the same DIB used by the compositor.
 // Window capture of native child controls is still delegated to Windows.
-template<class F>static LRESULT render(HWND h,UINT m,WPARAM w,F fn){
+template<class F>static LRESULT render(HWND h,UINT m,WPARAM w,F fn,Surface* scratch=nullptr){
     PAINTSTRUCT ps{};HDC out=m==WM_PAINT?BeginPaint(h,&ps):(HDC)w;
     Rect r=ClientRect(h);
     if(out&&r.dx>0&&r.dy>0){
         auto a=hostFor(h);
         float s=scale(h);
-        if(a&&!a->framed&&!GetWindow(h,GW_CHILD)&&
+        // The reader's toolbar and outline paint repeatedly during a drag.
+        // Retain a 32-bit surface for each, with slack along its long axis.
+        if(scratch&&(!scratch->dc||scratch->w<r.dx||scratch->h<r.dy||
+                     scratch->w>r.dx+512||scratch->h>r.dy+512)){
+            bool horizontal=r.dx>=r.dy;
+            int width=horizontal?((r.dx+255)&~255):r.dx;
+            int height=horizontal?r.dy:((r.dy+255)&~255);
+            scratch->init(width,height);
+        }
+        if(scratch&&scratch->dc){
+            {G g(scratch->dc);prep(g,s);fn(g,r.dx/s,r.dy/s,s);}
+            BitBlt(out,0,0,r.dx,r.dy,scratch->dc,0,0,SRCCOPY);
+        }else if(a&&!a->framed&&!GetWindow(h,GW_CHILD)&&
            ((a->frame.dc&&a->frame.w==r.dx&&a->frame.h==r.dy)||a->frame.init(r.dx,r.dy))){
             {G g(a->frame.dc);prep(g,s);fn(g,r.dx/s,r.dy/s,s);}
             if(m!=WM_PAINT||!a->present())

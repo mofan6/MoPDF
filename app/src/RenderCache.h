@@ -74,8 +74,6 @@ struct PageRenderRequest {
     TilePosition tile;
 
     RectF pageRect; // calculated from TilePosition
-    bool abort = false;
-    AbortCookie* abortCookie = nullptr;
     DWORD timestamp = 0;
     // owned by the PageRenderRequest (use it before reusing the request)
     // on rendering success, the callback gets handed the RenderedBitmap
@@ -92,7 +90,9 @@ struct RenderCache {
     PageRenderRequest requests[MAX_PAGE_REQUESTS]{};
     int requestCount = 0;
     PageRenderRequest* curReq = nullptr;
+    RenderCancellation cancellation;
     CRITICAL_SECTION requestAccess;
+    CONDITION_VARIABLE requestFinished = CONDITION_VARIABLE_INIT;
     HANDLE renderThread = nullptr;
 
     Size maxTileSize{};
@@ -125,13 +125,13 @@ struct RenderCache {
 
     bool ClearCurrentRequest();
     bool GetNextRequest(PageRenderRequest* req);
-    void Add(PageRenderRequest& req, RenderedBitmap* bmp);
+    bool Add(PageRenderRequest& req, RenderedBitmap* bmp);
 
     USHORT GetTileRes(DisplayModel* dm, int pageNo) const;
     USHORT GetMaxTileRes(DisplayModel* dm, int pageNo, int rotation);
     bool ReduceTileSize();
 
-    bool IsRenderQueueFull() const { return requestCount == MAX_PAGE_REQUESTS; }
+    bool IsRenderQueueFull();
     int GetRenderDelay(DisplayModel* dm, int pageNo, TilePosition tile);
     void RequestRendering(DisplayModel* dm, int pageNo, TilePosition tile, bool clearQueueForPage = true);
     bool Render(DisplayModel* dm, int pageNo, int rotation, float zoom, TilePosition* tile = nullptr,
@@ -141,7 +141,8 @@ struct RenderCache {
 
     BitmapCacheEntry* Find(DisplayModel* dm, int pageNo, int rotation, float zoom = kInvalidZoom,
                            TilePosition* tile = nullptr);
-    bool DropCacheEntry(BitmapCacheEntry* entry);
+    void ReleaseEntry(BitmapCacheEntry* entry);
+    void RemoveEntry(BitmapCacheEntry* entry);
     void FreePage(DisplayModel* dm, int pageNo, TilePosition* tile = nullptr);
     void FreeNotVisible();
 

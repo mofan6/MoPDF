@@ -104,13 +104,11 @@ void Trackbar::SetRange(int min, int max) {
 }
 
 int Trackbar::GetRangeMin() {
-    int res = SendMessageW(hwnd, TBM_GETRANGEMIN, 0, 0);
-    return res;
+    return (int)SendMessageW(hwnd, TBM_GETRANGEMIN, 0, 0);
 }
 
 int Trackbar::getRangeMax() {
-    int res = SendMessageW(hwnd, TBM_GETRANGEMAX, 0, 0);
-    return res;
+    return (int)SendMessageW(hwnd, TBM_GETRANGEMAX, 0, 0);
 }
 
 void Trackbar::SetValue(int pos) {

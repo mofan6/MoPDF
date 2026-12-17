@@ -76,12 +76,11 @@ enum class ResizeHandle {
     Left
 };
 
-// Size of resize handle hit area (in pixels)
 namespace Mo {bool tickFan(MainWindow*);}
-constexpr int kResizeHandleSize = 8;
 
 // Refreshed on WM_SETTINGCHANGE, together with the system wheel distance.
-static BOOL gWheelAnimation = TRUE;
+static bool gAnimateControls = true;
+bool Mo::motion() { return gAnimateControls; }
 
 static void MoStopWheel(MainWindow* win) {
     if (win->wheel.doc) {
@@ -107,7 +106,7 @@ static void MoCommitScroll(MainWindow* win, DisplayModel* dm, int y) {
 static void MoAimWheel(MainWindow* win, DisplayModel* dm, int destination, bool precise = false) {
     auto& w = win->wheel;
     int current = dm->yOffset();
-    if (destination == current || !gGlobalPrefs->smoothScroll || !gWheelAnimation) {
+    if (destination == current || !gGlobalPrefs->smoothScroll || !Mo::motion()) {
         MoStopWheel(win);
         MoCommitScroll(win, dm, destination);
         return;
@@ -177,7 +176,11 @@ static int gDeltaPerLine = 0;
 static bool gWheelMsgRedirect = false;
 
 void UpdateDeltaPerLine() {
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &gWheelAnimation, 0);
+    BOOL animate = TRUE;
+    HIGHCONTRASTW high{sizeof(high)};
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
+    SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(high), &high, 0);
+    gAnimateControls = animate && !(high.dwFlags & HCF_HIGHCONTRASTON);
     ULONG ulScrollLines;
     BOOL ok = SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, &ulScrollLines, 0);
     if (!ok) {
@@ -309,20 +312,6 @@ static void OnHScroll(MainWindow* win, WPARAM wp) {
     }
 }
 
-static void DrawMovePattern(MainWindow* win, Point pt, Size size) {
-    HWND hwnd = win->hwndCanvas;
-    HDC hdc = GetDC(hwnd);
-    auto [x, y] = pt;
-    auto [dx, dy] = size;
-    x += win->annotationBeingMovedOffset.x;
-    y += win->annotationBeingMovedOffset.y;
-    SetBrushOrgEx(hdc, x, y, nullptr);
-    HBRUSH hbrushOld = (HBRUSH)SelectObject(hdc, win->brMovePattern);
-    PatBlt(hdc, x, y, dx, dy, PATINVERT);
-    SelectObject(hdc, hbrushOld);
-    ReleaseDC(hwnd, hdc);
-}
-
 static void StartMouseDrag(MainWindow* win, int x, int y, bool right = false) {
     SetCapture(win->hwndCanvas);
     win->mouseAction = MouseAction::Dragging;
@@ -333,7 +322,14 @@ static void StartMouseDrag(MainWindow* win, int x, int y, bool right = false) {
     }
 }
 
-// Get the resize handle at the given point for the selected annotation
+// Keep the center of a thin line available for moving, even at low zoom.
+static Rect AnnotationFrame(HWND canvas, Rect r) {
+    int pad = DpiScale(canvas, 2), minimum = DpiScale(canvas, 18);
+    int dx = std::max(pad, (minimum - r.dx + 1) / 2);
+    int dy = std::max(pad, (minimum - r.dy + 1) / 2);
+    return {r.x - dx, r.y - dy, r.dx + 2*dx, r.dy + 2*dy};
+}
+
 static ResizeHandle GetResizeHandleAt(MainWindow* win, Point pt, Annotation* annot) {
     if (!annot) {
         return ResizeHandle::None;
@@ -349,15 +345,16 @@ static ResizeHandle GetResizeHandleAt(MainWindow* win, Point pt, Annotation* ann
         return ResizeHandle::None;
     }
 
-    Rect rect = dm->CvtToScreen(pageNo, GetRect(annot));
-    int hs = kResizeHandleSize;
+    Rect rect = AnnotationFrame(win->hwndCanvas, dm->CvtToScreen(pageNo, GetRect(annot)));
+    int hs = DpiScale(win->hwndCanvas, 6);
 
     bool nearLeft = pt.x >= rect.x - hs && pt.x <= rect.x + hs;
     bool nearRight = pt.x >= rect.x + rect.dx - hs && pt.x <= rect.x + rect.dx + hs;
     bool nearTop = pt.y >= rect.y - hs && pt.y <= rect.y + hs;
     bool nearBottom = pt.y >= rect.y + rect.dy - hs && pt.y <= rect.y + rect.dy + hs;
-    bool betweenX = pt.x >= rect.x + hs && pt.x <= rect.x + rect.dx - hs;
-    bool betweenY = pt.y >= rect.y + hs && pt.y <= rect.y + rect.dy - hs;
+    int minimum = DpiScale(win->hwndCanvas, 25);
+    bool betweenX = rect.dx >= minimum && abs(pt.x - rect.x - rect.dx / 2) <= hs;
+    bool betweenY = rect.dy >= minimum && abs(pt.y - rect.y - rect.dy / 2) <= hs;
 
     // clang-format off
     // corners have priority over edges
@@ -395,38 +392,71 @@ static LPWSTR GetCursorForResizeHandle(ResizeHandle handle) {
     }
 }
 
-// return true if this was annotation dragging
+// Move and resize in screen coordinates, including on rotated pages. The PDF
+// changes once at release. A cancelled gesture never enters the history.
+static Rect PreviewAnnotationBounds(MainWindow* win, int x, int y) {
+    auto a = win->annotationBeingDragged;
+    auto dm = win->AsFixed();
+    auto page = dm->GetPageInfo(a->pageNo)->pageOnScreen;
+    auto r = win->annotationOriginalRect;
+    int dx = x-win->dragStart.x, dy = y-win->dragStart.y;
+    auto handle = (ResizeHandle)win->resizeHandle;
+    if (!win->annotationBeingResized) {
+        r.x = std::clamp(r.x + dx, page.x, page.x + std::max(0, page.dx-r.dx));
+        r.y = std::clamp(r.y + dy, page.y, page.y + std::max(0, page.dy-r.dy));
+        return r;
+    }
+    int minimum = std::max(4, (int)(10*dm->GetZoomReal(a->pageNo)));
+    int minX = std::min(r.dx,minimum), minY = std::min(r.dy,minimum);
+    if (handle==ResizeHandle::TopLeft || handle==ResizeHandle::Left || handle==ResizeHandle::BottomLeft) {
+        int shift = std::clamp(dx, std::min(0,page.x-r.x), r.dx-minX);
+        r.x += shift;
+        r.dx -= shift;
+    }
+    if (handle==ResizeHandle::TopRight || handle==ResizeHandle::Right || handle==ResizeHandle::BottomRight)
+        r.dx = std::clamp(r.dx+dx,minX,std::max(minX,page.x+page.dx-r.x));
+    if (handle==ResizeHandle::TopLeft || handle==ResizeHandle::Top || handle==ResizeHandle::TopRight) {
+        int shift = std::clamp(dy, std::min(0,page.y-r.y), r.dy-minY);
+        r.y += shift;
+        r.dy -= shift;
+    }
+    if (handle==ResizeHandle::BottomLeft || handle==ResizeHandle::Bottom || handle==ResizeHandle::BottomRight)
+        r.dy = std::clamp(r.dy+dy,minY,std::max(minY,page.y+page.dy-r.y));
+    return r;
+}
+
+static void BeginAnnotationDrag(MainWindow* win, Annotation* annot, ResizeHandle handle) {
+    win->annotationBeingDragged = annot;
+    win->annotationBeingResized = handle != ResizeHandle::None;
+    win->resizeHandle = (int)handle;
+    win->annotationOriginalRect = win->AsFixed()->CvtToScreen(annot->pageNo, GetRect(annot));
+    win->annotationPreviewRect = win->annotationOriginalRect;
+}
+
 static bool StopDraggingAnnotation(MainWindow* win, int x, int y, bool aborted) {
-    Annotation* annot = win->annotationBeingDragged;
-    if (!annot) {
-        return false;
-    }
-    DrawMovePattern(win, win->dragPrevPos, win->annotationBeingMovedSize);
-
+    auto annot = win->annotationBeingDragged;
+    if (!annot) return false;
+    auto r = aborted ? win->annotationOriginalRect : PreviewAnnotationBounds(win,x,y);
+    auto origin = win->annotationOriginalRect;
+    win->annotationPreview.reset();
     win->annotationBeingDragged = nullptr;
-    if (aborted) {
-        return true;
-    }
-
-    DisplayModel* dm = win->AsFixed();
-    x += win->annotationBeingMovedOffset.x;
-    y += win->annotationBeingMovedOffset.y;
-    Point pt{x, y};
-    int pageNo = dm->GetPageNoByPoint(pt);
-    // we can only move annotation within the same page
-    if (pageNo == PageNo(annot)) {
-        Rect rScreen{x, y, 1, 1};
-        RectF r = dm->CvtFromScreen(rScreen, pageNo);
-        RectF ar = GetRect(annot);
-        r.dx = ar.dx;
-        r.dy = ar.dy;
-        // logf("prev rect: x=%.2f, y=%.2f, dx=%.2f, dy=%.2f\n", ar.x, ar.y, ar.dx, ar.dy);
-        // logf(" new rect: x=%.2f, y=%.2f, dx=%.2f, dy=%.2f\n", r.x, r.y, r.dx, r.dy);
-        SetRect(annot, r);
-        NotifyAnnotationsChanged(win->CurrentTab()->editAnnotsWindow);
-        MainWindowRerender(win);
-        ToolbarUpdateStateForWindow(win, true);
-    }
+    win->annotationBeingResized = false;
+    InvalidateRect(win->hwndCanvas,nullptr,FALSE);
+    if (aborted || r==origin) return true;
+    auto dm = win->AsFixed();
+    // Apply just the mouse delta. Rounding the entire screen rectangle back
+    // to PDF units would shift the opposite edge on each successive resize.
+    auto current = dm->CvtFromScreen(r,annot->pageNo);
+    auto previous = dm->CvtFromScreen(origin,annot->pageNo);
+    auto bounds = GetRect(annot);
+    bounds.x += current.x - previous.x;
+    bounds.y += current.y - previous.y;
+    bounds.dx += current.dx - previous.dx;
+    bounds.dy += current.dy - previous.dy;
+    SetRect(annot, bounds);
+    auto tab = win->CurrentTab();
+    if (tab->editAnnotsWindow) NotifyAnnotationsChanged(tab->editAnnotsWindow);
+    else RefreshAnnotationPages(tab);
     return true;
 }
 
@@ -438,9 +468,9 @@ static void StopMouseDrag(MainWindow* win, int x, int y, bool aborted) {
     if (GetCursor()) {
         SetCursorCached(IDC_ARROW);
     }
+    bool annotation = StopDraggingAnnotation(win, x, y, aborted);
     ReleaseCapture();
-
-    if (StopDraggingAnnotation(win, x, y, aborted)) {
+    if (annotation) {
         return;
     }
 
@@ -448,8 +478,8 @@ static void StopMouseDrag(MainWindow* win, int x, int y, bool aborted) {
         return;
     }
 
-    Size drag(x - win->dragPrevPos.x, y - win->dragPrevPos.y);
-    win->MoveDocBy(drag.dx, -2 * drag.dy);
+    if (x != win->dragPrevPos.x || y != win->dragPrevPos.y)
+        win->MoveDocBy(win->dragPrevPos.x - x, win->dragPrevPos.y - y);
 }
 
 void CancelDrag(MainWindow* win) {
@@ -457,10 +487,29 @@ void CancelDrag(MainWindow* win) {
     auto [x, y] = pt;
     StopMouseDrag(win, x, y, true);
     win->mouseAction = MouseAction::None;
+    win->dragStartPending = false;
     win->linkOnLastButtonDown = nullptr;
     win->annotationBeingDragged = nullptr;
     win->annotationBeingResized = false;
+    win->annotationPreview.reset();
     SetCursorCached(IDC_ARROW);
+}
+
+// The same canvas HWND serves every tab. Drop transient input before changing
+// its controller, while the old tab still owns the capture and selection.
+void CancelCanvasInteraction(MainWindow* win) {
+    MoStopWheel(win);
+    auto tab = win->CurrentTab();
+    if (!tab || !win->hwndCanvas) return;
+    Mo::stop(win->hwndCanvas, Mo::selectionPulse);
+    tab->tools.quick = {};
+    if (tab->tools.page || tab->tools.selecting) Mo::exitPen(win);
+    if (win->mouseAction == MouseAction::Selecting || win->mouseAction == MouseAction::SelectingText)
+        OnSelectionStop(win, 0, 0, true);
+    if (win->mouseAction != MouseAction::None || win->annotationBeingDragged || GetCapture() == win->hwndCanvas)
+        CancelDrag(win);
+    KillTimer(win->hwndCanvas, SMOOTHSCROLL_TIMER_ID);
+    win->xScrollSpeed = win->yScrollSpeed = 0;
 }
 
 bool IsDragDistance(int x1, int x2, int y1, int y2) {
@@ -478,7 +527,7 @@ bool IsDragDistance(int x1, int x2, int y1, int y2) {
 static bool gShowAnnotationNotification = true;
 
 // Forward declaration
-static RectF CalculateResizedRect(MainWindow* win, int x, int y);
+
 
 static void OnMouseMove(MainWindow* win, int x, int y, WPARAM) {
     DisplayModel* dm = win->AsFixed();
@@ -526,11 +575,15 @@ static void OnMouseMove(MainWindow* win, int x, int y, WPARAM) {
         }
         win->dragStartPending = false;
         win->linkOnLastButtonDown = nullptr;
+        if (auto a = win->annotationBeingDragged) {
+            win->annotationPreview.reset(MakeAnnotationPreview(a, dm->GetZoomReal(a->pageNo), dm->GetRotation()));
+        }
     }
 
-    Point prevPos = win->dragPrevPos;
+
     switch (win->mouseAction) {
         case MouseAction::None: {
+            if (Mo::handToolActive(win)) break;
             Annotation* annot = dm->GetAnnotationAtPos(pos, nullptr);
             Annotation* prev = win->annotationUnderCursor;
             if (annot != prev) {
@@ -587,22 +640,16 @@ static void OnMouseMove(MainWindow* win, int x, int y, WPARAM) {
         case MouseAction::Dragging: {
             Annotation* annot = win->annotationBeingDragged;
             if (annot) {
-                if (win->annotationBeingResized) {
-                    // During resize, calculate and apply new rectangle in real-time
-                    win->dragPrevPos = pos;
-                    // Keep the resize cursor active during resize
+                if (win->annotationBeingResized)
                     SetCursorCached(GetCursorForResizeHandle((ResizeHandle)win->resizeHandle));
-
-                    // Calculate and apply the new rectangle based on current mouse position
-                    RectF newRect = CalculateResizedRect(win, x, y);
-                    SetRect(annot, newRect);
-
-                    MainWindowRerender(win);
-                } else {
-                    Size size = win->annotationBeingMovedSize;
-                    DrawMovePattern(win, prevPos, size);
-                    DrawMovePattern(win, pos, size);
-                }
+                auto before = win->annotationPreviewRect;
+                auto after = PreviewAnnotationBounds(win, x, y);
+                win->annotationPreviewRect = after;
+                int pad = DpiScale(win->hwndCanvas, 15);
+                RECT area{std::min(before.x,after.x)-pad,std::min(before.y,after.y)-pad,
+                          std::max(before.x+before.dx,after.x+after.dx)+pad,
+                          std::max(before.y+before.dy,after.y+after.dy)+pad};
+                InvalidateRect(win->hwndCanvas,&area,FALSE);
             } else {
                 win->MoveDocBy(win->dragPrevPos.x - x, win->dragPrevPos.y - y);
             }
@@ -616,120 +663,42 @@ static void OnMouseMove(MainWindow* win, int x, int y, WPARAM) {
     }
 }
 
-static void StartAnnotationDrag(MainWindow* win, Annotation* annot, Point& pt) {
-    win->annotationBeingDragged = annot;
-    DisplayModel* dm = win->AsFixed();
-    CreateMovePatternLazy(win);
-    RectF r = GetRect(annot);
-    int pageNo = PageNo(annot);
-    Rect rScreen = dm->CvtToScreen(pageNo, r);
-    win->annotationBeingMovedSize = {rScreen.dx, rScreen.dy};
-    int offsetX = rScreen.x - pt.x;
-    int offsetY = rScreen.y - pt.y;
-    win->annotationBeingMovedOffset = Point{offsetX, offsetY};
-    DrawMovePattern(win, pt, win->annotationBeingMovedSize);
-}
-
-// Helper function to calculate new rectangle during resize
-static RectF CalculateResizedRect(MainWindow* win, int x, int y) {
-    DisplayModel* dm = win->AsFixed();
-    Annotation* annot = win->annotationBeingDragged;
-    int pageNo = PageNo(annot);
-
-    // Convert screen coordinates to page coordinates
-    Rect screenPt{x, y, 1, 1};
-    RectF pagePt = dm->CvtFromScreen(screenPt, pageNo);
-
-    RectF orig = win->annotationOriginalRect;
-    RectF r = orig;
-
-    Point startPt = win->dragStart;
-    Rect startScreen{startPt.x, startPt.y, 1, 1};
-    RectF startPage = dm->CvtFromScreen(startScreen, pageNo);
-
-    float deltaX = pagePt.x - startPage.x;
-    float deltaY = pagePt.y - startPage.y;
-
-    const float minSize = 10.0F;
-    auto handle = (ResizeHandle)win->resizeHandle;
-
-    bool moveLeft =
-        handle == ResizeHandle::TopLeft || handle == ResizeHandle::Left || handle == ResizeHandle::BottomLeft;
-    bool moveRight =
-        handle == ResizeHandle::TopRight || handle == ResizeHandle::Right || handle == ResizeHandle::BottomRight;
-    bool moveTop = handle == ResizeHandle::TopLeft || handle == ResizeHandle::Top || handle == ResizeHandle::TopRight;
-    bool moveBottom =
-        handle == ResizeHandle::BottomLeft || handle == ResizeHandle::Bottom || handle == ResizeHandle::BottomRight;
-
-    if (moveLeft) {
-        r.x = orig.x + deltaX;
-        r.dx = orig.dx - deltaX;
-        if (r.dx < minSize) {
-            r.x = orig.x + orig.dx - minSize;
-            r.dx = minSize;
+static void BeginHandDrag(MainWindow* win, Point pt, bool doubleClick) {
+    auto tab = win->CurrentTab();
+    auto dm = win->AsFixed();
+    MoStopWheel(win);
+    win->linkOnLastButtonDown = nullptr;
+    win->annotationUnderCursor = nullptr;
+    auto selected = tab->selectedAnnotation;
+    Annotation* target = nullptr;
+    ResizeHandle grip = ResizeHandle::None;
+    // Grips extend outside the PDF bounds. Only test grips that were visible
+    // before this click, so a double-click on an endpoint starts a move.
+    if (selected && dm->PageVisible(selected->pageNo) && CanEditAnnotation(selected)) {
+        if (AnnotationCanBeResized(selected->type)) grip = GetResizeHandleAt(win, pt, selected);
+        auto frame = AnnotationFrame(win->hwndCanvas, dm->CvtToScreen(selected->pageNo, GetRect(selected)));
+        if (grip != ResizeHandle::None || (AnnotationCanBeMoved(selected->type) && frame.Contains(pt)))
+            target = selected;
+    }
+    if (doubleClick && !target && !tab->hideAnnotations) {
+        int page = dm->GetPageNoByPoint(pt);
+        if (dm->ValidPageNo(page)) {
+            float radius = DpiScale(win->hwndCanvas, 5) / std::max(.01f, dm->GetZoomReal(page));
+            target = FindMovableAnnotation(dm->GetEngine(), page, dm->CvtFromScreen(pt, page), radius);
         }
     }
-    if (moveRight) {
-        r.dx = orig.dx + deltaX;
-        r.dx = std::max(r.dx, minSize);
+    if (target != selected) {
+        SetSelectedAnnotation(tab, target, false, EditAnnotFocus::Preserve);
+        tab->didScrollToSelectedAnnotation = true;
     }
-    if (moveTop) {
-        r.y = orig.y + deltaY;
-        r.dy = orig.dy - deltaY;
-        if (r.dy < minSize) {
-            r.y = orig.y + orig.dy - minSize;
-            r.dy = minSize;
-        }
-    }
-    if (moveBottom) {
-        r.dy = orig.dy + deltaY;
-        r.dy = std::max(r.dy, minSize);
-    }
-
-    return r;
-}
-
-static void StartAnnotationResize(MainWindow* win, Annotation* annot, Point& pt, ResizeHandle handle) {
-    win->annotationBeingDragged = annot;
-    win->annotationBeingResized = true;
-    win->resizeHandle = (int)handle;
+    if (target && target == tab->selectedAnnotation) BeginAnnotationDrag(win, target, grip);
+    win->dragStartPending = true;
     win->dragStart = pt;
-    RectF r = GetRect(annot);
-    win->annotationOriginalRect = r;
-    SetCapture(win->hwndCanvas);
-    win->mouseAction = MouseAction::Dragging;
-    win->dragPrevPos = pt;
+    StartMouseDrag(win, pt.x, pt.y);
+    if (grip != ResizeHandle::None) SetCursorCached(GetCursorForResizeHandle(grip));
 }
 
-static bool StopAnnotationResize(MainWindow* win, int x, int y, bool aborted) {
-    if (!win->annotationBeingResized) {
-        return false;
-    }
-
-    Annotation* annot = win->annotationBeingDragged;
-    win->annotationBeingResized = false;
-    win->annotationBeingDragged = nullptr;
-
-    // Release mouse capture and reset cursor
-    if (GetCapture() == win->hwndCanvas) {
-        ReleaseCapture();
-    }
-    SetCursorCached(IDC_ARROW);
-
-    if (aborted || !annot) {
-        return true;
-    }
-
-    // The annotation has already been updated during mouse move,
-    // just notify and update toolbar
-    NotifyAnnotationsChanged(win->CurrentTab()->editAnnotsWindow);
-    MainWindowRerender(win);
-    ToolbarUpdateStateForWindow(win, true);
-
-    return true;
-}
-
-static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
+static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key, bool doubleClick = false) {
     // lf("Left button clicked on %d %d", x, y);
     if (IsRightDragging(win)) {
         return;
@@ -755,8 +724,12 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     Point pt{x, y};
 
     WindowTab* tab = win->CurrentTab();
+    if (Mo::handToolActive(win)) {
+        BeginHandDrag(win, pt, doubleClick);
+        return;
+    }
     Annotation* annot = dm->GetAnnotationAtPos(pt, tab->selectedAnnotation);
-    bool isMoveableAnnot = annot && AnnotationCanBeMoved(annot->type);
+    bool isMoveableAnnot = annot && AnnotationCanBeMoved(annot->type) && CanEditAnnotation(annot);
     if (isMoveableAnnot) {
         if (annot == tab->selectedAnnotation) {
             // dragging the selected annotation. do nothing here, just start dragging in mouse move
@@ -773,14 +746,14 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     // must check selectedAnnotation directly (not annot) because resize handles
     // extend beyond annotation bounds and GetAnnotationAtPos() won't find them
     ResizeHandle resizeHandle = ResizeHandle::None;
-    if (tab->selectedAnnotation && AnnotationCanBeResized(tab->selectedAnnotation->type)) {
+    if (tab->selectedAnnotation && AnnotationCanBeResized(tab->selectedAnnotation->type) && CanEditAnnotation(tab->selectedAnnotation)) {
         resizeHandle = GetResizeHandleAt(win, pt, tab->selectedAnnotation);
     }
 
     if (resizeHandle != ResizeHandle::None) {
-        StartAnnotationResize(win, tab->selectedAnnotation, pt, resizeHandle);
+        BeginAnnotationDrag(win, tab->selectedAnnotation, resizeHandle);
     } else if (isMoveableAnnot) {
-        StartAnnotationDrag(win, annot, pt);
+        BeginAnnotationDrag(win, annot, ResizeHandle::None);
     } else {
         ReportIf(win->linkOnLastButtonDown);
         IPageElement* pageEl = dm->GetElementAtPos(pt, nullptr);
@@ -831,13 +804,7 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
     // TODO: should IsDrag() ever be true here? We should get mouse move first
     bool didDragMouse = !win->dragStartPending || IsDragDistance(x, win->dragStart.x, y, win->dragStart.y);
     if (MouseAction::Dragging == ma) {
-        if (win->annotationBeingResized) {
-            StopAnnotationResize(win, x, y, !didDragMouse);
-            // Trigger cursor update after resize
-            SendMessageW(win->hwndCanvas, WM_SETCURSOR, 0, 0);
-        } else {
-            StopMouseDrag(win, x, y, !didDragMouse);
-        }
+        StopMouseDrag(win, x, y, !didDragMouse);
     } else {
         OnSelectionStop(win, x, y, !didDragMouse);
         if (MouseAction::Selecting == ma && win->showSelection) {
@@ -847,6 +814,11 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
 
     win->mouseAction = MouseAction::None;
 
+    if (ma == MouseAction::Dragging && Mo::handToolActive(win)) {
+        win->dragStartPending = false;
+        SetCursor(Mo::handCursor(win->hwndCanvas));
+        return;
+    }
     Point pt(x, y);
     int pageNo = dm->GetPageNoByPoint(pt);
     PointF ptPage = dm->CvtFromScreen(pt, pageNo);
@@ -857,7 +829,7 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
 
     WindowTab* tab = win->CurrentTab();
     if (didDragMouse) {
-        // no-op
+        if (ma == MouseAction::SelectingText) Mo::showSelectionTools(win);
         return;
     }
 
@@ -924,6 +896,10 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
 bool gDisableInteractiveInverseSearch = false;
 
 static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
+    if (Mo::handToolActive(win)) {
+        OnMouseLeftButtonDown(win, x, y, key, true);
+        return;
+    }
     // lf("Left button clicked on %d %d", x, y);
     auto isLeft = bit::IsMaskSet(key, (WPARAM)MK_LBUTTON);
     if (gGlobalPrefs->enableTeXEnhancements && !gDisableInteractiveInverseSearch && isLeft) {
@@ -957,6 +933,7 @@ static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
             PointF pt = dm->CvtFromScreen(mousePos, pageNo);
             dm->textSelection->SelectWordAt(pageNo, pt.x, pt.y);
             UpdateTextSelection(win, false);
+            Mo::showSelectionTools(win);
             ScheduleRepaint(win, 0);
         }
         return;
@@ -1108,11 +1085,26 @@ static void PaintPageFrameAndShadow(HDC hdc, Rect& bounds, Rect& pageRect, bool 
 static void PaintPageFrameAndShadow(HDC hdc, Rect& bounds, Rect& page, bool presentation) {
     // Only shadow the paper, never the viewport edge when zoomed.
     if (!presentation && page.dx>32 && page.dy>32 && page.dx<60000 && page.dy<60000){
-        Gdiplus::Graphics g(hdc);
         bool light=IsLightColor(ThemeControlBackgroundColor());
-        for(int j=8;j>=1;j--){
-            Gdiplus::Pen p(Gdiplus::Color((BYTE)((light?2:4)*(9-j)),12,11,39),1.f);
-            g.DrawRectangle(&p,page.x-j,page.y-j+2,page.dx+2*j-1,page.dy+2*j-1);
+        if (gGlobalPrefs->fixedPageUI.gradientColors->size() == 0) {
+            // On a solid canvas each one-pixel ring has a known final color.
+            // Avoid a GDI+ readback of the entire page to blend its perimeter.
+            COLORREF bg = ThemeMainWindowBackgroundColor();
+            COLORREF old = GetDCBrushColor(hdc);
+            for (int j = 8; j >= 1; --j) {
+                int a = (light ? 2 : 4) * (9 - j);
+                auto mix = [a](int c, int ink) { return (c * (255-a) + ink * a + 127) / 255; };
+                SetDCBrushColor(hdc, RGB(mix(GetRed(bg),12), mix(GetGreen(bg),11), mix(GetBlue(bg),39)));
+                RECT r{page.x-j, page.y-j+2, page.x+page.dx+j, page.y+page.dy+j+2};
+                FrameRect(hdc, &r, GetStockBrush(DC_BRUSH));
+            }
+            SetDCBrushColor(hdc, old);
+        } else {
+            Gdiplus::Graphics g(hdc);
+            for(int j=8;j>=1;j--){
+                Gdiplus::Pen p(Gdiplus::Color((BYTE)((light?2:4)*(9-j)),12,11,39),1.f);
+                g.DrawRectangle(&p,page.x-j,page.y-j+2,page.dx+2*j-1,page.dy+2*j-1);
+            }
         }
     }
     AutoDeletePen pen(CreatePen(PS_NULL, 0, 0));
@@ -1184,8 +1176,6 @@ static void GetGradientColor(COLORREF a, COLORREF b, float perc, TRIVERTEX* tv) 
 }
 
 // Draw a border around selected annotation
-static bool gDrawOldStyleAnnotationRect = false;
-
 NO_INLINE static void PaintCurrentEditAnnotationMark(WindowTab* tab, HDC hdc, DisplayModel* dm) {
     if (!tab) {
         return;
@@ -1200,62 +1190,29 @@ NO_INLINE static void PaintCurrentEditAnnotationMark(WindowTab* tab, HDC hdc, Di
         // it might not have zoom etc. calculated yet
         return;
     }
-    bool canResize = AnnotationCanBeResized(annot->type);
+    bool dragging = tab->win->annotationBeingDragged == annot;
+    bool canResize = AnnotationCanBeResized(annot->type) && (dragging || CanEditAnnotation(annot));
 
     Rect rect = dm->CvtToScreen(pageNo, GetRect(annot));
     if (!tab->didScrollToSelectedAnnotation) {
         dm->ScrollScreenToRect(pageNo, rect);
         tab->didScrollToSelectedAnnotation = true;
     }
-    rect.Inflate(4, 4);
-
-    Gdiplus::Graphics gs(hdc);
-
-    if (gDrawOldStyleAnnotationRect) {
-        Gdiplus::Color col = GdiRgbFromCOLORREF(0xff3333); // blue
-        Gdiplus::Color colHatch2((Gdiplus::ARGB)Gdiplus::Color::Yellow);
-        Gdiplus::HatchBrush br(Gdiplus::HatchStyleCross, colHatch2, col);
-        Gdiplus::Pen pen(&br, 4);
-        gs.DrawRectangle(&pen, rect.x, rect.y, rect.dx, rect.dy);
-    } else {
-        Gdiplus::Color gray(180, 128, 128, 128);
-        Gdiplus::Pen pen(gray, 2);
-        pen.SetDashStyle(Gdiplus::DashStyleDot);
-        gs.DrawRectangle(&pen, rect.x, rect.y, rect.dx, rect.dy);
+    auto win = tab->win;
+    if (dragging) {
+        rect = win->annotationPreviewRect;
+        auto image = win->annotationPreview.get();
+        if (image && image->IsValid() && !(rect == win->annotationOriginalRect)) {
+            HDC source = CreateCompatibleDC(hdc);
+            auto old = SelectObject(source, image->GetBitmap());
+            auto size = image->GetSize();
+            AlphaBlend(hdc, rect.x, rect.y, rect.dx, rect.dy, source, 0, 0, size.dx, size.dy,
+                       {AC_SRC_OVER, 0, 196, AC_SRC_ALPHA});
+            SelectObject(source, old);
+            DeleteDC(source);
+        }
     }
-
-    if (!canResize) {
-        return;
-    }
-
-    // Draw resize handles
-    Gdiplus::SolidBrush handleBrush(Gdiplus::Color(255, 255, 255, 255)); // White
-    Gdiplus::Pen handlePen(Gdiplus::Color(255, 0, 0, 0), 1);             // Black
-    int hs = 6;                                                          // handle size
-    int hh = hs / 2;                                                     // half handle
-
-    int left = rect.x - hh;
-    int midX = rect.x + rect.dx / 2 - hh;
-    int right = rect.x + rect.dx - hh;
-    int top = rect.y - hh;
-    int midY = rect.y + rect.dy / 2 - hh;
-    int bottom = rect.y + rect.dy - hh;
-
-    auto drawHandle = [&](int x, int y) {
-        gs.FillRectangle(&handleBrush, x, y, hs, hs);
-        gs.DrawRectangle(&handlePen, x, y, hs, hs);
-    };
-
-    // corners
-    drawHandle(left, top);
-    drawHandle(right, top);
-    drawHandle(right, bottom);
-    drawHandle(left, bottom);
-    // edges
-    drawHandle(midX, top);
-    drawHandle(right, midY);
-    drawHandle(midX, bottom);
-    drawHandle(left, midY);
+    Mo::drawMarkFrame(win->hwndCanvas, hdc, AnnotationFrame(win->hwndCanvas, rect), canResize);
 }
 
 static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea) {
@@ -1451,13 +1408,20 @@ static void OnPaintDocument(MainWindow* win) {
         default: {
             // Composite the page and both rails once. Hover-only frames can
             // update just the invalid gutter without touching the PDF cache.
-            auto view = win->AsFixed()->GetViewPort();
+            auto dm = win->AsFixed();
+            if (win->liveResize) dm->UpdateViewPortSize(win->GetViewPortSize(), true);
+            if (Mo::selectionToolsOnly(win, ps.rcPaint)) {
+                Mo::flushSelectionTools(win, hdc, ps.rcPaint);
+                break;
+            }
+            auto view = dm->GetViewPort();
             bool railOnly = ps.rcPaint.left >= view.dx || ps.rcPaint.top >= view.dy;
             HDC back = win->buffer->GetDC();
             bool ready = railOnly || DrawDocument(win, back, &ps.rcPaint);
             if (!gNoFlickerRender || ready) {
+                if (!railOnly) Mo::paintStroke(win, back, ps.rcPaint);
                 Mo::paintDocumentScroll(win, back);
-                win->buffer->Flush(hdc);
+                Mo::flushSelectionTools(win, hdc, ps.rcPaint);
             } else {
                 // Leave the last complete page on screen while rendering.
                 Mo::paintDocumentScroll(win, hdc);
@@ -1497,7 +1461,7 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     Annotation* selected = tab->selectedAnnotation;
 
     // Check if hovering over resize handle of selected annotation
-    if (selected && AnnotationCanBeResized(selected->type)) {
+    if (selected && AnnotationCanBeResized(selected->type) && CanEditAnnotation(selected)) {
         ResizeHandle handle = GetResizeHandleAt(win, pt, selected);
         if (handle != ResizeHandle::None) {
             SetCursorCached(GetCursorForResizeHandle(handle));
@@ -1505,6 +1469,10 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
         }
     }
 
+    if (Mo::handToolActive(win)) {
+        SetCursor(Mo::handCursor(hwnd));
+        return TRUE;
+    }
     Annotation* annot = dm->GetAnnotationAtPos(pt, selected);
     if (annot && (selected || tab->editAnnotsWindow)) {
         SetCursorCached(IDC_HAND);
@@ -2032,6 +2000,14 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
         return 0;
     }
 
+    if ((msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) &&
+        (win->annotationBeingDragged || (win->mouseAction == MouseAction::Dragging && Mo::handToolActive(win)))) {
+        StopDraggingAnnotation(win, 0, 0, true);
+        win->mouseAction = MouseAction::None;
+        win->dragStartPending = false;
+    }
+    if (win->annotationBeingDragged && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)) return 0;
+    if (Mo::penInput(win, msg, wp, lp)) return 1;
     int x = GET_X_LPARAM(lp);
     int y = GET_Y_LPARAM(lp);
     switch (msg) {
@@ -2260,13 +2236,7 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
         case AUTO_RELOAD_TIMER_ID: {
             KillTimer(hwnd, AUTO_RELOAD_TIMER_ID);
             auto tab = win->CurrentTab();
-            if (tab && tab->reloadOnFocus) {
-                if (tab->ignoreNextAutoReload) {
-                    tab->ignoreNextAutoReload = false;
-                } else {
-                    ReloadDocument(win, true);
-                }
-            }
+            if (tab && tab->reloadOnFocus) ReloadDocument(win, true);
             break;
         }
 
@@ -2336,6 +2306,10 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     // messages that require win
     switch (msg) {
         case WM_TIMER:
+            if (wp == Mo::selectionPulse) {
+                Mo::tickSelectionTools(win);
+                return 0;
+            }
             if(wp==0x4d51){
                 if(win->IsCurrentTabAbout()&&IsWindowVisible(hwnd)&&!IsIconic(win->hwndFrame))Mo::paintHomeHover(win);
                 else Mo::stop(hwnd,wp);

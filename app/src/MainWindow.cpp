@@ -96,18 +96,6 @@ MainWindow::MainWindow(HWND hwnd) {
     linkHandler = new LinkHandler(this);
 }
 
-static WORD dotPatternBmp[8] = {0x00aa, 0x0055, 0x00aa, 0x0055, 0x00aa, 0x0055, 0x00aa, 0x0055};
-
-void CreateMovePatternLazy(MainWindow* win) {
-    if (win->bmpMovePattern) {
-        return;
-    }
-    win->bmpMovePattern = CreateBitmap(8, 8, 1, 1, dotPatternBmp);
-    ReportIf(!win->bmpMovePattern);
-    win->brMovePattern = CreatePatternBrush(win->bmpMovePattern);
-    ReportIf(!win->brMovePattern);
-}
-
 MainWindow::~MainWindow() {
     Mo::stop(hwndCanvas,kSmoothScrollTimerID);
     FinishStressTest(this);
@@ -118,8 +106,6 @@ MainWindow::~MainWindow() {
 
     UnsubclassToc(this);
 
-    DeleteObject(brMovePattern);
-    DeleteObject(bmpMovePattern);
     DeleteObject(brControlBgColor);
 
     // release our copy of UIA provider
@@ -271,34 +257,44 @@ ChmModel* MainWindow::AsChm() const {
 
 // Notify both display model and double-buffer (if they exist)
 // about a potential change of available canvas size
-void MainWindow::UpdateCanvasSize() {
+void MainWindow::UpdateCanvasSize(bool settle) {
     Rect rc = ClientRect(hwndCanvas);
-    if (buffer && canvasRc == rc) {
+    if (!settle && buffer && canvasRc == rc) {
         return;
     }
     canvasRc = rc;
 
-    // A live splitter changes only the width. Reuse the bitmap in both
-    // directions, growing it at most once per drag. Flush only the viewport.
-    if (!buffer || !buffer->hdcBuffer || buffer->rect.dy != rc.dy || canvasBufferWidth < rc.dx) {
-        canvasBufferWidth = rc.dx;
-        if (sidebarSplitter && GetCapture() == sidebarSplitter->hwnd) {
-            canvasBufferWidth = std::max(rc.dx, ClientRect(hwndFrame).dx);
+    // Grow both axes in chunks during a drag. Only the visible rectangle is
+    // copied to the screen. Give back a large surplus once the drag settles.
+    bool splitterDrag = sidebarSplitter && GetCapture() == sidebarSplitter->hwnd;
+    bool oversized = !liveResize && !splitterDrag && (canvasCapacity.dx > rc.dx + 512 || canvasCapacity.dy > rc.dy + 512);
+    if (!buffer || !buffer->hdcBuffer || oversized || canvasCapacity.dx < rc.dx || canvasCapacity.dy < rc.dy) {
+        canvasCapacity = rc.Size();
+        if (liveResize && !rc.IsEmpty()) {
+            canvasCapacity.dx = (rc.dx + 255) & ~255;
+            canvasCapacity.dy = (rc.dy + 255) & ~255;
+        }
+        if (splitterDrag) {
+            canvasCapacity.dx = std::max(rc.dx, ClientRect(hwndFrame).dx);
         }
         delete buffer;
-        buffer = new DoubleBuffer(hwndCanvas, Rect(0, 0, canvasBufferWidth, rc.dy));
+        buffer = new DoubleBuffer(hwndCanvas, Rect(Point(), canvasCapacity), true);
     }
     buffer->rect = rc;
 
-    if (IsDocLoaded()) {
-        // the display model needs to know the full size (including scroll bars)
-        ctrl->SetViewPortSize(GetViewPortSize());
-    }
     if (CurrentTab()) {
         CurrentTab()->canvasRc = canvasRc;
     }
-
+    // Collapse intermediate WM_SIZE messages into the next actual paint.
+    if (liveResize && (AsFixed() || IsCurrentTabAbout())) {
+        InvalidateRect(hwndCanvas, nullptr, FALSE);
+        return;
+    }
+    if (IsDocLoaded()) {
+        ctrl->SetViewPortSize(GetViewPortSize());
+    }
     RelayoutNotifications(hwndCanvas);
+    if (settle) InvalidateRect(hwndCanvas, nullptr, FALSE);
 }
 
 Size MainWindow::GetViewPortSize() const {
@@ -670,12 +666,9 @@ void LinkHandler::GotoNamedDest(const char* name) {
 }
 
 void UpdateControlsColors(MainWindow* win) {
-    COLORREF bgCol = ThemeControlBackgroundColor();
+    // Keep the resize hit targets, but paint them as part of the outline.
+    COLORREF bgCol = RgbToCOLORREF(Mo::outlineBackground());
     COLORREF txtCol = ThemeWindowTextColor();
-
-    // logfa("retrieved doc colors in tree control: 0x%x 0x%x\n", treeTxtCol, treeBgCol);
-
-    COLORREF splitterCol = ThemeControlBackgroundColor();
     bool flatTreeWnd = true;
 
     {
@@ -683,7 +676,7 @@ void UpdateControlsColors(MainWindow* win) {
         tocTreeView->SetColors(txtCol, bgCol);
 
         win->tocLabelWithClose->SetColors(txtCol, bgCol);
-        win->sidebarSplitter->SetColors(kColorNoChange, splitterCol);
+        win->sidebarSplitter->SetColors(kColorNoChange, bgCol);
         SetWindowExStyle(tocTreeView->hwnd, WS_EX_STATICEDGE, !flatTreeWnd);
         uint flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED;
         SetWindowPos(tocTreeView->hwnd, nullptr, 0, 0, 0, 0, flags);
@@ -693,7 +686,7 @@ void UpdateControlsColors(MainWindow* win) {
     if (favTreeView) {
         favTreeView->SetColors(txtCol, bgCol);
         win->favLabelWithClose->SetColors(txtCol, bgCol);
-        win->favSplitter->SetColors(kColorNoChange, splitterCol);
+        win->favSplitter->SetColors(kColorNoChange, bgCol);
 
         SetWindowExStyle(favTreeView->hwnd, WS_EX_STATICEDGE, !flatTreeWnd);
         uint flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED;

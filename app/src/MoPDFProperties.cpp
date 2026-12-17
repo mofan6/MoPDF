@@ -37,9 +37,6 @@ void ShowProperties(HWND parent, DocController* ctrl, bool extended);
 
 constexpr const WCHAR* kPropertiesWinClassName = L"MOPDF_PROPERTIES";
 
-#define kLeftRightPaddingDx 8
-#define kRectPadding 8
-#define kTxtPaddingDy 2
 
 LRESULT CALLBACK WndProcProperties(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -97,6 +94,7 @@ struct PropertiesLayout {
 
     HWND hwnd = nullptr;
     HWND hwndParent = nullptr;
+    int contentHeight = 0;
     Button* btnCopyToClipboard = nullptr;
     Button* btnGetFonts = nullptr;
 
@@ -274,94 +272,44 @@ static TempStr FormatPermissionsTemp(DocController* ctrl) {
     return JoinTemp(&denials, ", ");
 }
 
-static Rect CalcPropertiesLayout(PropertiesLayout* layoutData, HDC hdc) {
-    HFONT fontLeftTxt = CreateSimpleFont(hdc, kLeftTextFont, kLeftTextFontSize);
-    HFONT fontRightTxt = CreateSimpleFont(hdc, kRightTextFont, kRightTextFontSize);
-    ScopedSelectFont origFont(hdc, fontLeftTxt);
-
-    /* calculate text dimensions for the left side */
-    SelectObject(hdc, fontLeftTxt);
-    int leftMaxDx = 0;
-    int nProps = layoutData->PropCount();
-    for (int i = 0; i < nProps; i++) {
-        auto& pos = layoutData->GetPos(i);
-        const char* txt = layoutData->PropKey(i);
-        RECT rc{};
-        HdcDrawText(hdc, txt, &rc, DT_NOPREFIX | DT_CALCRECT);
-        pos.key.dx = rc.right - rc.left;
-        // el->leftPos.dy is set below to be equal to el->rightPos.dy
-
-        if (pos.key.dx > leftMaxDx) {
-            leftMaxDx = pos.key.dx;
-        }
-    }
-
-    /* calculate text dimensions for the right side */
-    SelectObject(hdc, fontRightTxt);
-    int rightMaxDx = 0;
-    int lineCount = 0;
-    int textDy = 0;
-    for (int i = 0; i < nProps; i++) {
-        auto& pos = layoutData->GetPos(i);
-        const char* txt = layoutData->PropValue(i);
-        RECT rc{};
-        HdcDrawText(hdc, txt, &rc, DT_NOPREFIX | DT_CALCRECT);
-        auto dx = rc.right - rc.left;
-        // limit the width or right text as some fields can be very long
-        if (dx > 720) {
-            dx = 720;
-        }
-        pos.val.dx = dx;
-        pos.key.dy = pos.val.dy = rc.bottom - rc.top;
-        textDy += pos.val.dy;
-
-        if (dx > rightMaxDx) {
-            rightMaxDx = dx;
-        }
-        lineCount++;
-    }
-
-    ReportIf(!(lineCount > 0 && textDy > 0));
-    int totalDx = leftMaxDx + kLeftRightPaddingDx + rightMaxDx;
-
-    int totalDy = 4;
-    totalDy += textDy + (lineCount - 1) * kTxtPaddingDy;
-    totalDy += 4;
-
-    int offset = DpiScale(layoutData->hwnd,18);
-    int header = DpiScale(layoutData->hwnd,54);
-    int currY = header;
-    for (int i = 0; i < nProps; i++) {
-        auto& pos = layoutData->GetPos(i);
-        pos.key = Rect(offset, offset + currY, leftMaxDx, pos.key.dy);
-        pos.val.x = offset + leftMaxDx + kLeftRightPaddingDx;
-        pos.val.y = offset + currY;
-        currY += pos.val.dy + kTxtPaddingDy;
-    }
-
-    auto dx = std::max(totalDx+2*offset,DpiScale(layoutData->hwnd,345));
-    auto dy = totalDy + offset + header;
-
-    // calc size and pos of buttons
-    dy += offset;
-
-    if (layoutData->btnGetFonts) {
-        auto sz = layoutData->btnGetFonts->GetIdealSize();
-        Rect rc{offset, dy, sz.dx+offset, std::max(sz.dy,DpiScale(layoutData->hwnd,35))};
-        layoutData->btnGetFonts->SetBounds(rc);
-    }
-
+static Rect CalcPropertiesLayout(PropertiesLayout* data, HDC dc, Rect work) {
+    HWND h = data->hwnd;
+    auto dip = [h](int v) { return DpiScale(h, v); };
+    const int pad = dip(18), inset = dip(10), gap = dip(15), row = dip(28);
+    const int top = dip(66), footer = dip(73);
+    int keyWidth = 0, valueWidth = 0;
     {
-        auto sz = layoutData->btnCopyToClipboard->GetIdealSize();
-        int x = dx - 2*offset - sz.dx;
-        Rect rc{x, dy, sz.dx+offset, std::max(sz.dy,DpiScale(layoutData->hwnd,35))};
-        layoutData->btnCopyToClipboard->SetBounds(rc);
-        dy += rc.dy;
+        HFONT font = CreateSimpleFont(dc, kLeftTextFont, kLeftTextFontSize);
+        ScopedSelectFont selected(dc, font);
+        auto measure = [dc](const char* text) {
+            RECT rc{};
+            HdcDrawText(dc, text, &rc, DT_NOPREFIX | DT_CALCRECT | DT_SINGLELINE);
+            return (int)rc.right;
+        };
+        for (int i = 0; i < data->PropCount(); i++) {
+            keyWidth = std::max(keyWidth, measure(data->PropKey(i)));
+            valueWidth = std::max(valueWidth, measure(data->PropValue(i)));
+        }
     }
-
-    dy += offset;
-    auto rect = Rect(0, 0, dx, dy);
-    return rect;
+    int width = keyWidth + gap + valueWidth + 2 * (pad + inset);
+    width = std::min(work.dx, std::clamp(width, dip(415), dip(630)));
+    keyWidth = std::min(keyWidth, width / 3);
+    const int valueLeft = pad + inset + keyWidth + gap;
+    int y = top;
+    for (int i = 0; i < data->PropCount(); i++) {
+        auto& pos = data->GetPos(i);
+        pos.key = Rect(pad + inset, y, keyWidth, row);
+        pos.val = Rect(valueLeft, y, width - pad - inset - valueLeft, row);
+        y += row;
+    }
+    data->contentHeight = y - top;
+    const int height = std::min({work.dy, y + footer, dip(670)});
+    int buttonWidth = std::min(dip(202), (width - 2 * pad - gap) / 2);
+    Rect button{pad, height - dip(54), buttonWidth, dip(36)};
+    if (data->btnGetFonts) data->btnGetFonts->SetBounds(button);
+    button.x = width - pad - buttonWidth;
+    data->btnCopyToClipboard->SetBounds(button);
+    return Rect(0, 0, width, height);
 }
 
 static void ShowExtendedProperties(PropertiesLayout* pl) {
@@ -388,7 +336,7 @@ static void CopyPropertiesToClipboard(PropertiesLayout* layoutData) {
     for (int i = 0; i < nProps; i++) {
         auto key = layoutData->PropKey(i);
         auto val = layoutData->PropValue(i);
-        lines.AppendFmt("%s %s\r\n", key, val);
+        lines.AppendFmt("%s%s%s\r\n", key, *key ? " " : "", val);
     }
 
     CopyTextToClipboard(lines.LendData());
@@ -409,7 +357,7 @@ static bool CreatePropertiesWindow(HWND hParent, PropertiesLayout* layoutData, b
     }
 
     ReportIf(layoutData->hwnd);
-    DWORD dwStyle = WS_POPUP;
+    DWORD dwStyle = WS_POPUP | WS_CLIPCHILDREN;
     auto clsName = kPropertiesWinClassName;
     auto title = ToWStrTemp(_TRA("Document Properties"));
     int x = CW_USEDEFAULT;
@@ -451,20 +399,11 @@ static bool CreatePropertiesWindow(HWND hParent, PropertiesLayout* layoutData, b
         b->onClick = MkFunc0(ShowExtendedProperties, layoutData);
     }
 
-    // get the dimensions required for the about box's content
-    PAINTSTRUCT ps;
-    HDC hdc = BeginPaint(hwnd, &ps);
-    auto rc = CalcPropertiesLayout(layoutData, hdc);
-    EndPaint(hwnd, &ps);
-
-    // resize the new window to just match these dimensions
-    // (as long as they fit into the current monitor's work area)
-    Rect wRc = WindowRect(hwnd);
-    Rect cRc = ClientRect(hwnd);
-    Rect work = GetWorkAreaRect(WindowRect(hParent), hwnd);
-    wRc.dx = std::min(rc.dx + wRc.dx - cRc.dx, work.dx);
-    wRc.dy = std::min(rc.dy + wRc.dy - cRc.dy, work.dy);
-    MoveWindow(hwnd, wRc.x, wRc.y, wRc.dx, wRc.dy, FALSE);
+    auto work = GetWorkAreaRect(WindowRect(hParent), hParent);
+    HDC dc = GetDC(hwnd);
+    auto bounds = CalcPropertiesLayout(layoutData, dc, work);
+    ReleaseDC(hwnd, dc);
+    MoveWindow(hwnd, work.x, work.y, bounds.dx, bounds.dy, FALSE);
     CenterDialog(hwnd, hParent);
     if (UseDarkModeLib()) {
         DarkMode::setDarkWndSafe(hwnd);
@@ -614,10 +553,10 @@ static void GetProps(DocController* ctrl, PropertiesLayout* layoutData, bool ext
         // Note: FontList extraction can take a while
         val = ctrl->GetPropertyTemp(kPropFontList);
         if (val) {
-            // add a space between basic and extended file properties
-            layoutData->AddProperty(" ", " ");
+            StrVec fonts;
+            Split(&fonts, val, "\n", true);
+            for (int i = 0; i < fonts.Size(); i++) layoutData->AddProperty(i ? "" : _TRA("Fonts:"), fonts.At(i));
         }
-        layoutData->AddProperty(_TRA("Fonts:"), val);
     }
 }
 
@@ -646,22 +585,32 @@ static void DrawProperties(HWND hwnd, HDC hdc) {
     if(!layoutData)return;
     Mo::glassBackground(hwnd,hdc);
     const auto area=ClientRect(hwnd);
-    for(int i=0;i<layoutData->PropCount();i++){
-        auto& row=layoutData->GetPos(i);
-        auto value=row.val;
-        value.dx=std::max(1,area.dx-DpiScale(hwnd,18)-value.x);
-        RECT keyRect{row.key.x,row.key.y,row.key.x+row.key.dx,row.key.y+row.key.dy};
-        RECT valueRect{value.x,value.y,value.x+value.dx,value.y+value.dy};
-        Mo::propertyRow(hdc,hwnd,layoutData->PropKey(i),layoutData->PropValue(i),keyRect,valueRect,row.isPath);
+    int top = DpiScale(hwnd, 66);
+    int bottom = area.dy - DpiScale(hwnd, 73);
+    int offset = Mo::propertyViewport(hwnd, hdc, top, bottom, layoutData->contentHeight);
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, 0, top, area.dx, bottom);
+    for (int i = 0; i < layoutData->PropCount(); i++) {
+        auto& row = layoutData->GetPos(i);
+        auto& key = row.key;
+        auto& value = row.val;
+        int y = key.y - offset;
+        if (y + key.dy <= top) continue;
+        if (y >= bottom) break;
+        RECT keyRect{key.x, y, key.x + key.dx, y + key.dy};
+        RECT valueRect{value.x, y, value.x + value.dx, y + value.dy};
+        Mo::propertyRow(hdc, hwnd, layoutData->PropKey(i), layoutData->PropValue(i), keyRect, valueRect, row.isPath, i % 2 == 0);
     }
+    RestoreDC(hdc, saved);
 
 }
 
 static void OnPaintProperties(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(hwnd, &ps);
-    // CalcPropertiesLayout(FindPropertyWindowByHwnd(hwnd), hdc);
-    DrawProperties(hwnd, hdc);
+    DoubleBuffer buffer(hwnd, ClientRect(hwnd));
+    DrawProperties(hwnd, buffer.GetDC());
+    buffer.Flush(hdc);
     EndPaint(hwnd, &ps);
 }
 

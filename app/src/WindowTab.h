@@ -1,6 +1,7 @@
 /* Copyright 2022 the SumatraPDF project authors (see AUTHORS file).
    License: GPLv3 */
 
+#include "MoMotion.h"
 struct SelectionOnPage;
 struct WatchedFile;
 struct EditAnnotationsWindow;
@@ -42,8 +43,10 @@ struct WindowTab {
     EditAnnotationsWindow* editAnnotsWindow = nullptr;
     Rect lastEditAnnotsWindowPos = {};
 
-    // TODO: terrible hack
+    // Both the close confirmation and the file picker run nested message loops.
     bool askedToSaveAnnotations = false;
+    // Version on disk represented by this controller, including our own saves.
+    FILETIME sourceWriteTime{};
 
     TabState* tabState = nullptr; // when lazy loading
 
@@ -52,8 +55,29 @@ struct WindowTab {
 
     bool hideAnnotations = false;
 
-    // TODO: arguably a hack
-    bool ignoreNextAutoReload = false;
+    // Keep the active pen and uncommitted gesture local to this tab.
+    struct PaperTools {
+        enum Shape { Arrow, Line, Rectangle, Ellipse, Note };
+        Shape shape = Arrow;
+        int mode = 0;
+        unsigned marker = 0xffe24e, pen = 0x2964dc;
+        int markerWidth = 14, penWidth = 3;
+        int page = 0;
+        bool selecting = false;
+        unsigned eraseBatch = 0;
+        Point last{};
+        Vec<PointF> stroke;
+        struct SelectionBar {
+            Rect rect{};
+            Rect viewport{};
+            RECT bounds{}; // bar, entrance travel and shadow, clipped to the page viewport
+            bool presented=false, pending=false;
+            int hot=-1, pressed=-1;
+            Mo::HoverTrack track;
+            Mo::Glide width;
+            Mo::Spring appear{0,0,0,135};
+        } quick;
+    } tools;
 
     WindowTab(MainWindow* win);
     ~WindowTab();

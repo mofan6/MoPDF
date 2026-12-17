@@ -512,11 +512,7 @@ static TempStr appendAccelKeyToMenuStringTemp(TempStr menuStr, const ACCEL& a) {
     str.Append("\t"); // marks start of an accelerator in menu item
     BYTE virt = a.fVirt;
     if (virt & FALT) {
-        const char* s = "Alt + ";
-        if (isGerman) {
-            s = "Größe + ";
-        }
-        str.Append(s);
+        str.Append("Alt + ");
     }
     if (virt & FCONTROL) {
         const char* s = "Ctrl + ";
@@ -533,12 +529,17 @@ static TempStr appendAccelKeyToMenuStringTemp(TempStr menuStr, const ACCEL& a) {
         str.Append(s);
     }
     bool isVirt = virt & FVIRTKEY;
-    BYTE key = a.key;
+    if (!isVirt && a.key > 0x7f) {
+        WCHAR ch = a.key;
+        str.Append(ToUtf8Temp(&ch, 1));
+        return str::JoinTemp(menuStr, str.Get());
+    }
+    if (a.key > 0xff) return menuStr;
+    BYTE key = (BYTE)a.key;
 
     if (isVirt) {
         if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) {
-            WCHAR c = (WCHAR)key - VK_NUMPAD0 + '0';
-            str.AppendChar(c);
+            str.AppendChar((char)('0' + key - VK_NUMPAD0));
             goto Exit;
         }
         if (key >= VK_F1 && key <= VK_F24) {

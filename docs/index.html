@@ -37,8 +37,10 @@ p,footer { font-size:15px; color:var(--sub); margin:12px 0 21px }
 article { flex:1; background:var(--paper); border:1px solid var(--line); border-radius:18px; padding:24px }
 h3 { margin:0; font-size:22px }
 article p { margin-top:2px; font-size:14px }
-article a { display:inline-block; font-size:15px; margin-right:16px }
-article a:last-child { margin:0 }
+article .formats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+.formats a { display:block; padding:9px 4px; border-radius:12px; font-size:15px; font-weight:600; text-align:center; line-height:1.5; white-space:nowrap }
+.formats a:not(.primary) { background:var(--shade); border:1px solid var(--line); padding-block:8px }
+.formats small { display:block; font-size:13px; font-weight:400; font-variant-numeric:tabular-nums; opacity:.9 }
 section h2 a { font-size:16px; font-weight:500; letter-spacing:0 }
 footer { border-top:1px solid var(--line); padding:22px 0; flex-wrap:wrap }
 @media(max-width:840px){
@@ -75,20 +77,26 @@ footer { border-top:1px solid var(--line); padding:22px 0; flex-wrap:wrap }
 <article>
 <h3>x64</h3>
 <p>大多数 Intel 和 AMD 电脑</p>
-<a class="primary" href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64-install.exe" aria-label="下载 x64 安装版">安装版 ↓</a>
-<a href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64.zip" aria-label="下载 x64 便携版">便携版 ZIP ↓</a>
+<div class="formats">
+<a class="primary" href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64-install.exe?v=b34d6f00871f" aria-label="下载 x64 安装版，15.12 MiB">安装版 ↓<small>15.12 MiB</small></a>
+<a href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64.zip?v=301f795cdbaa" aria-label="下载 x64 便携版，15.08 MiB">便携版 ZIP ↓<small>15.08 MiB</small></a>
+</div>
 </article>
 <article>
 <h3>x86</h3>
 <p>运行 32 位 Windows 的设备</p>
-<a class="primary" href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-install.exe" aria-label="下载 x86 安装版">安装版 ↓</a>
-<a href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0.zip" aria-label="下载 x86 便携版">便携版 ZIP ↓</a>
+<div class="formats">
+<a class="primary" href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-install.exe?v=930b121a18a5" aria-label="下载 x86 安装版，13.83 MiB">安装版 ↓<small>13.83 MiB</small></a>
+<a href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0.zip?v=463d30a43e4d" aria-label="下载 x86 便携版，14.36 MiB">便携版 ZIP ↓<small>14.36 MiB</small></a>
+</div>
 </article>
 <article>
 <h3>ARM64</h3>
 <p>搭载骁龙等 Arm 处理器的电脑</p>
-<a class="primary" href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64-install.exe" aria-label="下载 ARM64 安装版">安装版 ↓</a>
-<a href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64.zip" aria-label="下载 ARM64 便携版">便携版 ZIP ↓</a>
+<div class="formats">
+<a class="primary" href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64-install.exe?v=ceaaafe0f872" aria-label="下载 ARM64 安装版，13.76 MiB">安装版 ↓<small>13.76 MiB</small></a>
+<a href="https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64.zip?v=9b37dab645d9" aria-label="下载 ARM64 便携版，14.33 MiB">便携版 ZIP ↓<small>14.33 MiB</small></a>
+</div>
 </article>
 </div>
 <p>可在“设置 → 系统 → 系统信息”查看系统类型。此版本未做数字签名。<a href="SHA256SUMS.txt">核对 SHA-256</a></p>

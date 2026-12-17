@@ -2,7 +2,10 @@
    License: GPLv3 */
 
 struct GlobalPrefs;
-int MoConfirm(HWND,const char* message,const char* title,UINT flags);
+enum class MoConfirmStyle { Standard, Update };
+int MoConfirm(HWND, const char* message, const char* title, UINT flags,
+              const char* accept = nullptr, const char* cancel = nullptr,
+              MoConfirmStyle style = MoConfirmStyle::Standard);
 int MoConfirmAnnotations(HWND,const char* message);
 
 char* Dialog_GoToPage(HWND hwnd, const char* currentPageLabel, int pageCount, bool onlyNumeric = true);

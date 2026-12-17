@@ -212,22 +212,17 @@ static void HtmlParser11() {
 
 static void HtmlParserFile() {
     const char* fileName = "HtmlParseTest00.html";
-    // We assume we're being run from obj-[dbg|rel], so the test
-    // files are in ..\src\utils directory relative to exe's dir
-    TempStr exePath = GetSelfExePathTemp();
-    TempStr exeDir = path::GetBaseNameTemp(exePath);
-    TempStr p1 = path::JoinTemp(exeDir, "..\\src\\utils");
-    TempStr p2 = path::JoinTemp(p1, fileName);
-    ByteSlice d = file::ReadFile(p2);
-    // it's ok if we fail - we assume we were not run from the
-    // right location
-    if (!d) {
-        return;
-    }
+    auto dir = path::GetDirTemp(GetSelfExePathTemp());
+    auto fixture = path::JoinTemp(dir, "..\\..\\src\\utils", fileName);
+    if (!file::Exists(fixture)) fixture = path::JoinTemp(dir, "..\\src\\utils", fileName);
+    ByteSlice d = file::ReadFile(fixture);
+    utassert(d.data());
+    if (!d) return;
     HtmlParser p;
-    HtmlElement* root = p.ParseInPlace(d);
+    HtmlElement* root = p.Parse(d);
     d.Free();
     utassert(root);
+    if (!root) return;
     utassert(709 == p.ElementsCount());
     utassert(955 == p.TotalAttrCount());
     utassert(root->NameIs("html"));

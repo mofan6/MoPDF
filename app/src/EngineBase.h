@@ -347,6 +347,25 @@ class AbortCookie {
     virtual void* GetData() = 0;
 };
 
+// One owner per rendering worker or print job. The UI can signal cancellation
+// even before the engine publishes its cookie. Only the worker may retire it
+// once RenderPage has returned, or the owner after joining the worker.
+class RenderCancellation {
+    CRITICAL_SECTION access;
+    AbortCookie* cookie = nullptr;
+    AtomicBool aborted = 0;
+
+  public:
+    RenderCancellation();
+    RenderCancellation(const RenderCancellation&) = delete;
+    RenderCancellation& operator=(const RenderCancellation&) = delete;
+    ~RenderCancellation();
+    void Publish(AbortCookie* next);
+    void Abort();
+    void Reset();
+    bool IsAborted() { return AtomicBoolGet(&aborted); }
+};
+
 struct RenderPageArgs {
     int pageNo = 0;
     float zoom = 0.f;
@@ -354,10 +373,10 @@ struct RenderPageArgs {
     /* if nullptr: defaults to the page's mediabox */
     RectF* pageRect = nullptr;
     RenderTarget target = RenderTarget::View;
-    AbortCookie** cookie_out = nullptr;
+    RenderCancellation* cancellation = nullptr;
 
     RenderPageArgs(int pageNo, float zoom, int rotation, RectF* pageRect = nullptr,
-                   RenderTarget target = RenderTarget::View, AbortCookie** cookie_out = nullptr);
+                   RenderTarget target = RenderTarget::View, RenderCancellation* cancellation = nullptr);
 };
 
 class EngineBase {
@@ -399,7 +418,6 @@ class EngineBase {
     virtual RectF PageContentBox(int pageNo, RenderTarget target = RenderTarget::View);
 
     // renders a page into a cacheable RenderedBitmap
-    // (*cookie_out must be deleted after the call returns)
     virtual RenderedBitmap* RenderPage(RenderPageArgs& args) = 0;
 
     // applies zoom and rotation to a point in user/page space converting

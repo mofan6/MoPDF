@@ -33,4 +33,8 @@ inline unsigned blend(unsigned a,unsigned b,int amount){
     auto c=[&](int n){return ((((a>>n)&255)*(255-amount)+((b>>n)&255)*amount+127)/255)<<n;};
     return c(16)|c(8)|c(0);
 }
+inline unsigned outlineBackground(){
+    const auto& theme=colors();
+    return blend(theme.tile,theme.panel,132);
+}
 }

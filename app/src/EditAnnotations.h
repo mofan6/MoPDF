@@ -7,6 +7,7 @@ enum class EditAnnotFocus {
     Default,
     Edit,
     List,
+    Preserve,
 };
 
 void ShowEditAnnotationsWindow(WindowTab*, Annotation*, EditAnnotFocus focus = EditAnnotFocus::Default);
@@ -15,3 +16,7 @@ void DeleteAnnotationAndUpdateUI(WindowTab*, Annotation*);
 void SetSelectedAnnotation(WindowTab*, Annotation*, bool isNew = false, EditAnnotFocus focus = EditAnnotFocus::Default);
 void UpdateAnnotationsList(EditAnnotationsWindow*);
 void NotifyAnnotationsChanged(EditAnnotationsWindow*);
+void RefreshAnnotationPages(WindowTab*);
+void PrepareAnnotationReload(WindowTab*);
+void FinishAnnotationReload(WindowTab*);
+const char* AnnotationLabel(Annotation*);

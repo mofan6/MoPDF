@@ -5,7 +5,7 @@ The full license texts and credits are embedded in MoPDF.exe.
 Open About > Licenses to view them.
 Original source https://github.com/sumatrapdfreader/sumatrapdf/tree/3.6.1rel
 Revision 16c59fde8b824ab54c56f23aef910a6fdd874ad0
-MoPDF corresponding source https://github.com/mofan6/MoPDF/tree/v1.2.0
+MoPDF corresponding source https://github.com/mofan6/MoPDF/releases/tag/v1.2.0
 The code and its dependencies retain their original licenses.
 See COPYING, COPYING.BSD, AUTHORS and mupdf/COPYING in the accompanying source.
 New MoPDF modifications are made available under GPLv3, with AGPLv3 applying to

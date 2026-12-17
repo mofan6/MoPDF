@@ -414,7 +414,7 @@ void RelayoutCaption(MainWindow* win) {
     if (dwm::IsCompositionEnabled()) {
         // hide the buttons, because DWM paints and serves them, when the composition is enabled
         for (int i = CB_MINIMIZE; i <= CB_CLOSE; i++) {
-            ShowWindow(ci->btn[i].hwnd, SW_HIDE);
+            if (GetWindowLongW(ci->btn[i].hwnd, GWL_STYLE) & WS_VISIBLE) ShowWindow(ci->btn[i].hwnd, SW_HIDE);
         }
     } else {
         int xEdge = GetSystemMetrics(SM_CXEDGE);
@@ -687,6 +687,7 @@ LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool* 
                     int frameThickness = HwndHasFrameThickness(hwnd) ? MoTitleInset(hwnd) : 0;
                     int captionHeight = HwndHasCaption(hwnd) ? GetTabbarHeight(hwnd) : 0;
                     int top = frameThickness + captionHeight;
+                    if (win->inSizeMove && wp == SIZE_RESTORED && top == win->extendedFrameHeight) break;
                     int bottom = NeedsNonClientBandHack(hwnd) ? NON_CLIENT_BAND : 0;
                     MARGINS margins = {0, 0, top, bottom};
                     dwm::ExtendFrameIntoClientArea(hwnd, &margins);

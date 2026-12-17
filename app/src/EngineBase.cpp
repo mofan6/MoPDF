@@ -3,6 +3,7 @@
    License: GPLv3 */
 
 #include "utils/BaseUtil.h"
+#include "utils/ScopedWin.h"
 #include "utils/WinUtil.h"
 
 #include "wingui/UIModels.h"
@@ -309,14 +310,41 @@ void SetTocTreeParents(TocItem* treeRoot) {
     VisitTocTreeWithParent(treeRoot, fn);
 }
 
+RenderCancellation::RenderCancellation() { InitializeCriticalSection(&access); }
+
+RenderCancellation::~RenderCancellation() {
+    delete cookie;
+    DeleteCriticalSection(&access);
+}
+
+void RenderCancellation::Publish(AbortCookie* next) {
+    ScopedCritSec guard(&access);
+    delete cookie;
+    cookie = next;
+    if (IsAborted()) cookie->Abort();
+}
+
+void RenderCancellation::Abort() {
+    ScopedCritSec guard(&access);
+    AtomicBoolSet(&aborted, true);
+    if (cookie) cookie->Abort();
+}
+
+void RenderCancellation::Reset() {
+    ScopedCritSec guard(&access);
+    delete cookie;
+    cookie = nullptr;
+    AtomicBoolSet(&aborted, false);
+}
+
 RenderPageArgs::RenderPageArgs(int pageNo, float zoom, int rotation, RectF* pageRect, RenderTarget target,
-                               AbortCookie** cookie_out) {
+                               RenderCancellation* cancellation) {
     this->pageNo = pageNo;
     this->zoom = zoom;
     this->rotation = rotation;
     this->pageRect = pageRect;
     this->target = target;
-    this->cookie_out = cookie_out;
+    this->cancellation = cancellation;
 }
 
 int EngineBase::AddRef() {

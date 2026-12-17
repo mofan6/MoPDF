@@ -1,9 +1,11 @@
 // Native tree model + input, animated document outline and favorites views.
 namespace Mo {
 struct Outline {
+    Surface scratch;
     bool header=false,toc=false;LabelWithCloseWnd* label=nullptr;HWND tree=nullptr;
     HTREEITEM hot=nullptr,selected=nullptr,branch=nullptr;Spring cursor,hover,open,twist;
     HoverTrack highlight;
+    BookmarkBar selectionBar;
     bool expanding=false,cursorOnly=false;
     // Reserve the leading inset for the selection bar even at depth zero.
     float marker(float nativeLeft) const {return toc?nativeLeft+3.5f:std::max(23.f,nativeLeft-8.f);}
@@ -19,7 +21,7 @@ struct Outline {
         InvalidateRect(h,nullptr,FALSE);
     }
     void draw(HWND h,G& g,float W,float H,float s,const RECT& dirty,float previewWidth=0){
-        g.Clear(ink(blend(colors().tile,colors().panel,132)));
+        g.Clear(ink(outlineBackground()));
         // During a drag, rasterize each title once at a stable width. Move
         // only its clip edge until the final layout restores exact ellipses.
         auto titleText=[&](const wchar_t* value,float x,float y,float w,float height,float em,C color,bool chosen){
@@ -47,7 +49,8 @@ struct Outline {
             stroke(g,14,H-.5f,W-14,H-.5f,rule());return;
         }
         auto sel=TreeView_GetSelection(h);RECT r{};float row=TreeView_GetItemHeight(h)/s;
-        highlight.position.advance(nowMs());
+        double now=nowMs();
+        highlight.position.advance(now);
         float strength=highlight.opacity.val(),bar=highlight.position.value;
         if(strength>0){
             float stretch=std::min(1.f,fabsf(highlight.position.speed)/830.f);
@@ -57,20 +60,23 @@ struct Outline {
         if(sel&&TreeView_GetItemRect(h,sel,&r,FALSE)&&r.bottom>0&&r.top<H*s){
             float y=r.top/s;
             if(sel!=selected||cursor.to!=y){
-                // Only snap when the viewport itself has scrolled. Large jumps between
-                // visible chapters still get a short approach to the new row.
-                bool moved=selected&&sel!=selected;
+                // Scroll and expansion can move the tree underneath the selection.
+                // Stretch only between two rows in the same viewport.
+                RECT old{};
+                bool moved=selected&&sel!=selected&&cursor.to!=y&&
+                           TreeView_GetItemRect(h,selected,&old,FALSE)&&old.top==px(cursor.to*s);
                 if(moved&&fabsf(cursor.val()-y)>row*5.f){
                     float origin=std::clamp(y+(cursor.val()>y?row:-row),0.f,std::max(0.f,H-row));
                     cursor.move(origin,true);
                 }
                 cursor.move(y,!moved);selected=sel;
-                if(cursor.running())Mo::animate(h,pulse);
+                if(toc)selectionBar.move(y,moved&&cursor.running(),now);
+                if(cursor.running()||selectionBar.running(now))Mo::animate(h,pulse);
             }
             float v=cursor.val();
-
+            auto mark=toc?selectionBar.at(now):BookmarkBar::Span{v,v};
             box(g,8,v+3,W-16,row-6,10,active());
-            box(g,9,v+row*.25f,3,row*.5f,1.5f,violet());
+            box(g,9,mark.top+row*.25f,3,row*.5f+mark.bottom-mark.top,1.5f,violet());
         }else selected=nullptr;
         int k=0;float intro=open.val();
         for(auto node=TreeView_GetFirstVisible(h);node;node=TreeView_GetNextVisible(h,node)){
@@ -127,9 +133,9 @@ static LRESULT CALLBACK outlineProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,
             RECT rail=a->header?RECT{}:outlineGutter(h);
             if(IsRectEmpty(&rail)){a->draw(h,g,W,H,s,dirty);return;}
             if(dirty.left<rail.left)a->draw(h,g,rail.left/s,H,s,dirty);
-            else g.Clear(ink(blend(colors().tile,colors().panel,132)));
+            else g.Clear(ink(outlineBackground()));
             drawOutlineRail(h,g,s);
-        });
+        },&a->scratch);
     }
     if(m==WM_SHOWWINDOW&&w&&!a->header){a->open.move(0,true);a->open.move(1);Mo::animate(h,pulse);}
     if(m==WM_MOUSEMOVE||m==WM_MOUSELEAVE){
@@ -147,16 +153,22 @@ static LRESULT CALLBACK outlineProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,
         }
     }
     if(m==WM_TIMER&&w==pulse){
-        a->highlight.position.advance(nowMs());
+        double now=nowMs();
+        a->highlight.position.advance(now);
         bool other=a->highlight.running()||a->hover.running()||a->open.running()||a->twist.running();
-        bool moving=a->cursor.running();
+        bool moving=a->cursor.running()||a->selectionBar.running(now);
         if(!other&&!moving)Mo::stop(h,pulse);
         // During reading, repaint just the rows crossed by the selection.
         if(!other&&a->cursorOnly&&a->selected){
             float s=scale(h);
             RECT dirty{};GetClientRect(h,&dirty);
-            dirty.top=px(std::min(a->cursor.from,a->cursor.to)*s);
-            dirty.bottom=px(std::max(a->cursor.from,a->cursor.to)*s)+TreeView_GetItemHeight(h);
+            float top=std::min(a->cursor.from,a->cursor.to),bottom=std::max(a->cursor.from,a->cursor.to);
+            if(a->toc){
+                top=std::min(top,a->selectionBar.from.top);
+                bottom=std::max(bottom,a->selectionBar.from.bottom);
+            }
+            dirty.top=px(top*s);
+            dirty.bottom=px(bottom*s)+TreeView_GetItemHeight(h);
             InvalidateRect(h,&dirty,FALSE);
         }else InvalidateRect(h,nullptr,FALSE);
         a->cursorOnly=moving&&!other;

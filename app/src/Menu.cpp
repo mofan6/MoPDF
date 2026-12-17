@@ -888,7 +888,7 @@ static MenuDef menuDefContextStart[] = {
 
 // clang-format off
 // those menu items will be disabled if no document is opened, enabled otherwise
-static UINT_PTR disableIfNoDocument[] = {
+static const int disableIfNoDocument[] = {
     CmdRotateLeft,
     CmdRotateRight,
     CmdGoToNextPage,
@@ -917,7 +917,7 @@ static UINT_PTR disableIfNoDocument[] = {
     // for broken XPS/CHM documents)
 };
 
-static UINT_PTR disableIfDirectoryOrBrokenPDF[] = {
+static const int disableIfDirectoryOrBrokenPDF[] = {
     CmdRenameFile,
     CmdDeleteFile,
     CmdSendByEmail,
@@ -1581,8 +1581,9 @@ static bool IsFileCloseMenuEnabled() {
 
 static void SetMenuStateForSelection(WindowTab* tab, HMENU menu) {
     bool isTextSelected = tab && tab->win && tab->win->showSelection && tab->selectionOnPage;
-    for (int id : disableIfNoSelection) {
-        MenuSetEnabled(menu, id, isTextSelected);
+    for (auto id : disableIfNoSelection) {
+        if (!id) break;
+        MenuSetEnabled(menu, (int)id, isTextSelected);
     }
     auto curr = gFirstCustomCommand;
     while (curr) {
@@ -1628,7 +1629,7 @@ static void MenuUpdateStateForWindow(MainWindow* win) {
     WindowTab* tab = win->CurrentTab();
 
     bool hasDocument = tab && tab->IsDocLoaded();
-    for (UINT_PTR id = CmdOpenWithKnownExternalViewerFirst; id < CmdOpenWithKnownExternalViewerLast; id++) {
+    for (int id = CmdOpenWithKnownExternalViewerFirst; id < CmdOpenWithKnownExternalViewerLast; id++) {
         MenuSetEnabled(win->menu, id, hasDocument);
     }
     for (int id : disableIfNoDocument) {
@@ -1661,13 +1662,9 @@ static void MenuUpdateStateForWindow(MainWindow* win) {
     // TODO: is this check too expensive?
     bool fileExists = tab && file::Exists(tab->filePath);
 
-    if (tab && tab->ctrl && !fileExists && dir::Exists(tab->filePath)) {
+    if ((tab && tab->ctrl && !fileExists && dir::Exists(tab->filePath)) || (fileExists && CouldBePDFDoc(tab))) {
         for (int id : disableIfDirectoryOrBrokenPDF) {
-            MenuSetEnabled(win->menu, id, false);
-        }
-    } else if (fileExists && CouldBePDFDoc(tab)) {
-        for (int id : disableIfDirectoryOrBrokenPDF) {
-            MenuSetEnabled(win->menu, id, true);
+            MenuSetEnabled(win->menu, id, fileExists);
         }
     }
 
@@ -1808,7 +1805,7 @@ void OnWindowContextMenu(MainWindow* win, int x, int y) {
     if (ctx->annotationUnderCursor) {
         // change from generic "Edit Annotations" to more specific
         // "Edit ${annotType} Annotation"
-        TempStr t = AnnotationReadableNameTemp(ctx->annotationUnderCursor->type);
+        const char* t = AnnotationLabel(ctx->annotationUnderCursor);
         TempStr s = str::FormatTemp(_TRA("Edit %s Annotation"), t);
         MenuSetText(popup, CmdEditAnnotations, s);
     }
@@ -1958,7 +1955,7 @@ static char* ParseMenuTextTemp(const char* sIn, char** shortcutOut) {
     if (!tabPos) {
         return (char*)sIn;
     }
-    int n = tabPos - sIn;
+    auto n = tabPos - sIn;
     char* s = str::DupTemp(sIn);
     s[n] = 0;
     *shortcutOut = s + n + 1;

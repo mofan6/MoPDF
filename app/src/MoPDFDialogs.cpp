@@ -150,22 +150,23 @@ DLGTEMPLATE* GetRtLDlgTemplate(int dlgId) {
 }
 
 // creates a dialog box that dynamically gets a right-to-left layout if needed
-struct MoDialogInit { DLGPROC proc; LPARAM data; };
+struct MoDialogInit { DLGPROC proc; LPARAM data; MoConfirmStyle style; };
 static INT_PTR CALLBACK MoDialogDispatch(HWND dialog,UINT m,WPARAM w,LPARAM l) {
     if(m==WM_INITDIALOG){
         auto args=(MoDialogInit*)l;
         SetPropW(dialog,L"Mo.Proc",(HANDLE)args->proc);
         auto ret=args->proc(dialog,m,w,args->data);
-        if(IsWindow(dialog))Mo::dress(dialog,true);
+        if(IsWindow(dialog))Mo::dress(dialog,true,nullptr,args->style==MoConfirmStyle::Update);
         return ret;
     }
     auto proc=(DLGPROC)GetPropW(dialog,L"Mo.Proc");
     if(m==WM_NCDESTROY)RemovePropW(dialog,L"Mo.Proc");
     return proc?proc(dialog,m,w,l):FALSE;
 }
-static INT_PTR CreateDialogBox(int dlgId, HWND parent, DLGPROC DlgProc, LPARAM data) {
+static INT_PTR CreateDialogBox(int dlgId, HWND parent, DLGPROC DlgProc, LPARAM data,
+                               MoConfirmStyle style = MoConfirmStyle::Standard) {
     bool isRtl = IsUIRtl();
-    MoDialogInit init{DlgProc,data};
+    MoDialogInit init{DlgProc,data,style};
     DlgProc=MoDialogDispatch;data=(LPARAM)&init;
     bool isDefaultFont = IsAppFontSizeDefault();
     if (!isRtl && isDefaultFont) {
@@ -883,7 +884,7 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
 
                 // Find the index of the active command line
                 TempWStr cmdLineW = ToWStrTemp(cmdLine);
-                LRESULT ind = SendMessageW(hwndComboBox, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)cmdLineW);
+                int ind = ComboBox_FindStringExact(hwndComboBox, -1, cmdLineW);
                 if (CB_ERR == ind) {
                     HwndSetDlgItemText(hDlg, IDC_CMDLINE, cmdLine);
                 } else {
@@ -1118,6 +1119,8 @@ struct MoQuestion {
     const char* message;
     bool binary;
     bool annotations;
+    const char* accept = nullptr;
+    const char* cancel = nullptr;
 };
 static INT_PTR CALLBACK MoQuestionProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
     if(msg==WM_INITDIALOG){
@@ -1130,8 +1133,8 @@ static INT_PTR CALLBACK MoQuestionProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp)
             HwndSetDlgItemText(dialog,IDC_MO_DISCARD,_TRA("&Discard changes"));
             HwndSetDlgItemText(dialog,IDCANCEL,_TRA("Cancel"));
         }else if(q.binary){
-            HwndSetDlgItemText(dialog,IDOK,_TRA("&Yes"));
-            HwndSetDlgItemText(dialog,IDCANCEL,_TRA("&No"));
+            HwndSetDlgItemText(dialog,IDOK,q.accept ? q.accept : _TRA("&Yes"));
+            HwndSetDlgItemText(dialog,IDCANCEL,q.cancel ? q.cancel : _TRA("&No"));
         }else{
             HwndSetDlgItemText(dialog,IDOK,_TRA("OK"));
             auto r=MapRectToWindow(WindowRect(GetDlgItem(dialog,IDCANCEL)),HWND_DESKTOP,dialog);
@@ -1150,13 +1153,14 @@ static INT_PTR CALLBACK MoQuestionProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp)
     }
     return FALSE;
 }
-int MoConfirm(HWND owner,const char* message,const char* title,UINT flags) {
+int MoConfirm(HWND owner, const char* message, const char* title, UINT flags,
+              const char* accept, const char* cancel, MoConfirmStyle style) {
     if(!owner||GetWindowThreadProcessId(owner,nullptr)!=GetCurrentThreadId()||
        !message||str::Len(message)>140||IsUIRtl())
         return MsgBox(owner,message,title,flags);
     bool binary=(flags&MB_TYPEMASK)==MB_YESNO;
-    MoQuestion q{title,message,binary,false};
-    auto result=CreateDialogBox(IDD_MO_CONFIRM,owner,MoQuestionProc,(LPARAM)&q);
+    MoQuestion q{title,message,binary,false,accept,cancel};
+    auto result=CreateDialogBox(IDD_MO_CONFIRM,owner,MoQuestionProc,(LPARAM)&q,style);
     if(result==-1)return MsgBox(owner,message,title,flags);
     return binary?(result==IDOK?IDYES:IDNO):IDOK;
 }

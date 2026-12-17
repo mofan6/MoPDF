@@ -27,6 +27,7 @@
 #include "MoPDFProperties.h"
 #include "Notifications.h"
 #include "MainWindow.h"
+#include "Canvas.h"
 #include "WindowTab.h"
 #include "resource.h"
 #include "Commands.h"
@@ -94,11 +95,12 @@ void UpdateTabWidth(MainWindow* win) {
 void RemoveTab(WindowTab* tab) {
     UpdateTabFileDisplayStateForTab(tab);
     MainWindow* win = tab->win;
+    bool closedCurrentTab = (tab == win->CurrentTab());
+    if (closedCurrentTab) CancelCanvasInteraction(win);
     win->tabSelectionHistory->Remove(tab);
     int idx = win->GetTabIdx(tab);
     WindowTab* tab2 = win->tabsCtrl->RemoveTab<WindowTab*>(idx);
     ReportIf(tab != tab2);
-    bool closedCurrentTab = (tab == win->CurrentTab());
     if (closedCurrentTab) {
         win->ctrl = nullptr;
         win->currentTabTemp = nullptr;
@@ -312,6 +314,16 @@ void CollectTabsToClose(MainWindow* win, WindowTab* currTab, Vec<WindowTab*>& to
     }
 }
 
+void CloseTabs(MainWindow* win, const Vec<WindowTab*>& tabs) {
+    for (auto tab : tabs) {
+        if (!IsMainWindowValid(win)) return;
+        if (win->GetTabIdx(tab) < 0) continue;
+        CloseTab(tab, false);
+        // The dialog can cancel a save or an entire close sequence.
+        if (!IsMainWindowValid(win) || win->GetTabIdx(tab) >= 0) break;
+    }
+}
+
 void CloseAllTabs(MainWindow* win) {
     // can't close while iterating over the tabs so collect them first
     Vec<WindowTab*> toClose;
@@ -323,9 +335,7 @@ void CloseAllTabs(MainWindow* win) {
         }
         toClose.Append(t);
     }
-    for (WindowTab* t : toClose) {
-        CloseTab(t, false);
-    }
+    CloseTabs(win, toClose);
 }
 
 // TODO: add "Move to another window" sub-menu
@@ -365,6 +375,7 @@ static void TabsContextMenu(ContextMenuEvent* ev) {
     int cmd = Mo::popup(win,popup,pt.x,pt.y);
     FreeMenuOwnerDrawInfoData(popup);
     DestroyMenu(popup);
+    if (!IsMainWindowValid(win) || win->GetTabIdx(tabUnderMouse) < 0) return;
     switch (cmd) {
         case CmdClose:
             CloseTab(tabUnderMouse, false);
@@ -375,21 +386,15 @@ static void TabsContextMenu(ContextMenuEvent* ev) {
             break;
         }
         case CmdCloseOtherTabs: {
-            for (WindowTab* t : toCloseOther) {
-                CloseTab(t, false);
-            }
+            CloseTabs(win, toCloseOther);
             break;
         }
         case CmdCloseTabsToTheRight: {
-            for (WindowTab* t : toCloseRight) {
-                CloseTab(t, false);
-            }
+            CloseTabs(win, toCloseRight);
             break;
         }
         case CmdCloseTabsToTheLeft: {
-            for (WindowTab* t : toCloseLeft) {
-                CloseTab(t, false);
-            }
+            CloseTabs(win, toCloseLeft);
             break;
         }
         case CmdShowInFolder: {
@@ -508,11 +513,9 @@ void SaveCurrentWindowTab(MainWindow* win) {
     if (-1 == current) {
         return;
     }
-    if (win->CurrentTab() != win->Tabs().at(current)) {
-        return; // TODO: restore ReportIf() ?
-    }
-
     WindowTab* tab = win->CurrentTab();
+    if (!tab || tab != win->GetTab(current)) return;
+    CancelCanvasInteraction(win);
     if (win->tocLoaded && tab->ctrl) {
         TocTree* tocTree = tab->ctrl->GetToc();
         UpdateTocExpansionState(tab->tocState, win->tocTreeView, tocTree);

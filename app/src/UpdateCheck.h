@@ -3,7 +3,7 @@
 
 enum class UpdateCheck {
     UserInitiated, // user used menu "Check update"
-    Automatic,     // an automatic, periodic check done at startup
+    Automatic,     // silent startup check, prompt only for a newer release
 };
 
 void StartAsyncUpdateCheck(MainWindow* win, UpdateCheck updateCheckType);

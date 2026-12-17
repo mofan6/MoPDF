@@ -367,21 +367,18 @@ TempStr GetLastErrorStrTemp(DWORD err) {
         return str::DupTemp("");
     }
     if (err == ERROR_INTERNET_EXTENDED_ERROR) {
-        char buf[4096]{};
+        WCHAR buf[4096]{};
         DWORD bufSize = dimof(buf) - 1;
-        // TODO: ignoring a case where buffer is too small. 4 kB should be enough for everybody
-        InternetGetLastResponseInfoA(&err, buf, &bufSize);
-        buf[4095] = 0;
-        return str::DupTemp(buf);
+        if (InternetGetLastResponseInfoW(&err, buf, &bufSize)) return ToUtf8Temp(buf);
     }
-    char* msgBuf = nullptr;
+    WCHAR* msgBuf = nullptr;
     DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
     DWORD lang = MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT);
-    DWORD ferr = FormatMessageA(flags, nullptr, err, lang, (LPSTR)&msgBuf, 0, nullptr);
+    DWORD ferr = FormatMessageW(flags, nullptr, err, lang, (LPWSTR)&msgBuf, 0, nullptr);
     if (!ferr || !msgBuf) {
         return str::DupTemp("");
     }
-    auto res = str::DupTemp(msgBuf);
+    auto res = ToUtf8Temp(msgBuf);
     LocalFree(msgBuf);
     return res;
 }
@@ -1759,12 +1756,13 @@ int GetSizeOfDefaultGuiFont() {
     return res;
 }
 
-DoubleBuffer::DoubleBuffer(HWND hwnd, Rect rect) : hTarget(hwnd), hdcCanvas(::GetDC(hwnd)), rect(rect) {
+DoubleBuffer::DoubleBuffer(HWND hwnd, Rect rect, bool memoryBitmap) : hTarget(hwnd), hdcCanvas(::GetDC(hwnd)), rect(rect) {
     if (rect.IsEmpty()) {
         return;
     }
 
-    doubleBuffer = CreateCompatibleBitmap(hdcCanvas, rect.dx, rect.dy);
+    if (memoryBitmap) doubleBuffer = CreateMemoryBitmap(rect.Size());
+    if (!doubleBuffer) doubleBuffer = CreateCompatibleBitmap(hdcCanvas, rect.dx, rect.dy);
     if (!doubleBuffer) {
         return;
     }
@@ -1779,13 +1777,17 @@ DoubleBuffer::DoubleBuffer(HWND hwnd, Rect rect) : hTarget(hwnd), hdcCanvas(::Ge
         XFORM ctm = {1.0, 0, 0, 1.0, (float)-rect.x, (float)-rect.y};
         SetWorldTransform(hdcBuffer, &ctm);
     }
-    DeleteObject(SelectObject(hdcBuffer, doubleBuffer));
+    // The original 1x1 bitmap belongs to the DC. Never delete a selected bitmap.
+    if (!SelectObject(hdcBuffer, doubleBuffer)) {
+        DeleteDC(hdcBuffer);
+        hdcBuffer = nullptr;
+    }
 }
 
 DoubleBuffer::~DoubleBuffer() {
-    DeleteObject(doubleBuffer);
-    DeleteDC(hdcBuffer);
-    ReleaseDC(hTarget, hdcCanvas);
+    if (hdcBuffer) DeleteDC(hdcBuffer);
+    if (doubleBuffer) DeleteObject(doubleBuffer);
+    if (hdcCanvas) ReleaseDC(hTarget, hdcCanvas);
 }
 
 HDC DoubleBuffer::GetDC() const {

@@ -19,25 +19,25 @@ void DrawHomePage(MainWindow* win,HDC dc) {
     const int count=files.Size();
     float dpi=DpiGetForHwnd(hwnd)/96.f;
     float W=rc.dx/dpi,H=rc.dy/dpi;
+    FillRect(dc,rc,ink(colors().panel).ToCOLORREF());
     G g(dc);g.SetPageUnit(gp::UnitPixel);
     g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
     g.SetTextRenderingHint(gp::TextRenderingHintClearTypeGridFit);g.SetTextContrast(3);
     g.ScaleTransform(dpi,dpi);
-    C bg=ink(colors().panel),card=ink(colors().tile);
+    C card=ink(colors().tile);
     C main=ink(colors().fg),dim=ink(colors().low),accent=ink(colors().accent);
     C border=ink(colors().fg,dark?32:22);
-    g.Clear(bg);
     if(W<120||H<90)return;
     const float width=std::min(936.f,W-(W>680?104.f:40.f));
     const float x=(W-width)*.5f;
-    bool compact=H<490;
+    // The regular layout needs 442 units above the first recent document,
+    // 67 for its card and 12 for the bottom margin.
+    bool compact=H<522;
     float y=compact?12.f:std::max(22.f,std::min((H-(count?620.f:510.f))*.34f,90.f));
-    BOOL motion=TRUE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&motion,0);
     double now=Mo::frameTime();
     bool starting=!win->moIntroTime;
     if(starting)win->moIntroTime=now;
-    float intro=motion?ease((now-win->moIntroTime)/610.0):1.f;
+    float intro=Mo::motion()?ease((now-win->moIntroTime)/610.0):1.f;
     if(intro<1){
         if(!GetPropW(hwnd,L"Mo.HomeTick")){
             if(Mo::animate(hwnd,0x4d50))SetPropW(hwnd,L"Mo.HomeTick",(HANDLE)1);
@@ -65,7 +65,7 @@ void DrawHomePage(MainWindow* win,HDC dc) {
     float hh=compact?158.f:std::min(255.f,std::max(205.f,H*.318f));
     float pad=width>580?40.f:24.f;
     if(disk)link(x+pad, y+hh*.5f+20,cn?173.f:184.f,49,kLinkOpenFile);
-    hero(hwnd,g,x,y,width,hh,intro,cn,disk);
+    hero(hwnd,g,x,y,width,hh,intro,cn,disk,win->liveResize);
     if(starting)win->moIntroTime=Mo::frameTime();
     y+=hh+(compact?14:26);
     // These cards stay available even if file history has been disabled.
@@ -140,12 +140,13 @@ void DrawHomePage(MainWindow* win,HDC dc) {
     // A native thumbnail is blitted after GDI+ releases the backing DC.
     struct Thumb {RenderedBitmap* bmp; Rect dest;};
     Vec<Thumb> thumbs;
+    auto tabs=win->Tabs();
     for(int i=0;i<maxShown;i++){
         FileState* fs=files.At(i+win->moPage*capacity);
         float l=x+(i%nc)*(itemW+gap),t=y+(i/nc)*row;
         link(l,t,itemW,67,fs->filePath,fs->filePath);
         box(g,l,t,itemW,67,12,card,border);
-        auto bmp=LoadThumbnail(fs);
+        auto bmp=win->liveResize?fs->thumbnail:LoadThumbnail(fs);
         if(bmp && bmp->GetSize().dx>0 && bmp->GetSize().dy>0){
             auto sz=bmp->GetSize();
             float k=std::min(37.f/sz.dx,45.f/sz.dy);
@@ -157,7 +158,7 @@ void DrawHomePage(MainWindow* win,HDC dc) {
         }
         text(g,ToWStrTemp(path::GetBaseNameTemp(fs->filePath)),l+64,t+10,itemW-94,24,14,main,true);
         int pageNo=fs->pageNo;
-        for (auto tab:win->Tabs()) {
+        for (auto tab:tabs) {
             if (tab && tab->ctrl && tab->filePath && str::EqI(tab->filePath,fs->filePath)) {
                 pageNo=tab->ctrl->CurrentPageNo();
                 break;

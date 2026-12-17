@@ -497,7 +497,8 @@ static LRESULT CALLBACK WndProcToolbar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         HWND hEdit = (HWND)lp;
         MainWindow* win = FindMainWindowByHwnd(hEdit);
         // "find as you type"
-        if (EN_UPDATE == HIWORD(wp) && hEdit == win->hwndFindEdit && gGlobalPrefs->showToolbar) {
+        if (win && EN_UPDATE == HIWORD(wp) && hEdit == win->hwndFindEdit &&
+            gGlobalPrefs->showToolbar && IsWindowVisible(hEdit)) {
             FindTextOnThread(win, TextSearch::Direction::Forward, false);
         }
     }
@@ -516,7 +517,7 @@ static LRESULT CALLBACK WndProcEditSearch(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     } else if (WM_CHAR == msg) {
         switch (wp) {
             case VK_ESCAPE:
-                if (win->findThread) {
+                if (win->findJob) {
                     AbortFinding(win, true);
                 } else {
                     HwndSetFocus(win->hwndFrame);

@@ -58,24 +58,7 @@ HRESULT STDMETHODCALLTYPE MoPDFUIAutomationStartPageProvider::Navigate(enum Navi
 }
 
 HRESULT STDMETHODCALLTYPE MoPDFUIAutomationStartPageProvider::GetRuntimeId(SAFEARRAY** pRetVal) {
-    if (pRetVal == nullptr) {
-        return E_POINTER;
-    }
-
-    SAFEARRAY* psa = SafeArrayCreateVector(VT_I4, 0, 2);
-    if (!psa) {
-        return E_OUTOFMEMORY;
-    }
-
-    // RuntimeID magic, use hwnd to differentiate providers of different windows
-    int rId[] = {(int)canvasHwnd, MOPDF_UIA_STARTPAGE_RUNTIME_ID};
-    for (LONG i = 0; i < 2; i++) {
-        HRESULT hr = SafeArrayPutElement(psa, &i, (void*)&(rId[i]));
-        ReportIf(FAILED(hr));
-    }
-
-    *pRetVal = psa;
-    return S_OK;
+    return CreateChildRuntimeId(canvasHwnd, MOPDF_UIA_STARTPAGE_RUNTIME_ID, pRetVal);
 }
 
 HRESULT STDMETHODCALLTYPE MoPDFUIAutomationStartPageProvider::GetEmbeddedFragmentRoots(SAFEARRAY** pRetVal) {

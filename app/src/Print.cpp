@@ -2,6 +2,7 @@
    License: GPLv3 */
 
 #include "utils/BaseUtil.h"
+#include <memory>
 #include "utils/ScopedWin.h"
 #include "utils/FileUtil.h"
 #include "utils/UITask.h"
@@ -32,35 +33,6 @@
 
 #include "utils/Log.h"
 
-class AbortCookieManager {
-    CRITICAL_SECTION cookieAccess;
-
-  public:
-    AbortCookie* cookie = nullptr;
-
-    AbortCookieManager() { InitializeCriticalSection(&cookieAccess); }
-    ~AbortCookieManager() {
-        Clear();
-        DeleteCriticalSection(&cookieAccess);
-    }
-
-    void Abort() {
-        ScopedCritSec scope(&cookieAccess);
-        if (cookie) {
-            cookie->Abort();
-        }
-        Clear();
-    }
-
-    void Clear() {
-        ScopedCritSec scope(&cookieAccess);
-        if (cookie) {
-            delete cookie;
-            cookie = nullptr;
-        }
-    }
-};
-
 struct PrintData {
     Printer* printer = nullptr;
     EngineBase* engine = nullptr;
@@ -69,7 +41,7 @@ struct PrintData {
     Print_Advanced_Data advData;
     int rotation = 0;
     ProgressUpdateCb progressCb;
-    AbortCookieManager* abortCookie = nullptr;
+    RenderCancellation* cancellation = nullptr;
     bool failedEngineClone = false;
 
     PrintData(EngineBase* engine, Printer* printer, Vec<PRINTPAGERANGE>& ranges, Print_Advanced_Data& advData,
@@ -113,135 +85,59 @@ Printer::~Printer() {
 }
 
 // get all the important info about a printer
-Printer* NewPrinter(char* printerName) {
+Printer* NewPrinter(const char* printerName) {
+    if (str::IsEmpty(printerName)) return nullptr;
     HANDLE hPrinter = nullptr;
-    LONG ret = 0;
-    Printer* printer = nullptr;
-    WCHAR* printerNameW = ToWStrTemp(printerName);
-    BOOL ok = OpenPrinterW(printerNameW, &hPrinter, nullptr);
-    if (!ok) {
-        return nullptr;
-    }
+    auto name = ToWStrTemp(printerName);
+    if (!OpenPrinterW(name, &hPrinter, nullptr)) return nullptr;
+    defer { ClosePrinter(hPrinter); };
 
-    LONG structSize = 0;
-    LPDEVMODE devMode = nullptr;
-
-    DWORD needed = 0;
-    GetPrinterW(hPrinter, 2, nullptr, 0, &needed);
-    PRINTER_INFO_2* info = (PRINTER_INFO_2*)AllocArray<BYTE>(needed);
-    if (info) {
-        ok = GetPrinterW(hPrinter, 2, (LPBYTE)info, needed, &needed);
-    }
-    if (!ok || !info || needed <= sizeof(PRINTER_INFO_2)) {
-        goto Exit;
-    }
-
-    /* ask for the size of DEVMODE struct */
-    structSize = DocumentPropertiesW(nullptr, hPrinter, printerNameW, nullptr, nullptr, 0);
-    if (structSize < sizeof(DEVMODEW)) {
-        // if (displayErrors) {
-        //    MessageBoxWarning(nullptr, _TRA("Could not obtain Printer properties"), _TRA("Printing problem."));
-        //}
-        goto Exit;
-    }
-    devMode = (DEVMODEW*)Allocator::AllocZero(nullptr, structSize);
-
-    // Get the default DevMode for the printer and modify it for your needs.
-    ret = DocumentPropertiesW(nullptr, hPrinter, printerNameW, devMode, nullptr, DM_OUT_BUFFER);
-    if (IDOK != ret) {
-        // if (displayErrors) {
-        //    MessageBoxWarning(nullptr, _TRA("Could not obtain Printer properties"), _TRA("Printing problem."));
-        //}
-        goto Exit;
-    }
-
-    printer = new Printer();
+    // DocumentProperties can return a negative error code. Compare signed
+    // values before allocating space for the driver-specific data.
+    LONG bytes = DocumentPropertiesW(nullptr, hPrinter, name, nullptr, nullptr, 0);
+    if (bytes < (LONG)sizeof(DEVMODEW)) return nullptr;
+    auto printer = std::make_unique<Printer>();
     printer->name = str::Dup(printerName);
-    printer->devMode = devMode;
-    printer->info = info;
+    printer->devMode = (DEVMODEW*)Allocator::AllocZero(nullptr, bytes);
+    if (!printer->devMode ||
+        DocumentPropertiesW(nullptr, hPrinter, name, printer->devMode, nullptr, DM_OUT_BUFFER) != IDOK) return nullptr;
 
-    {
-        DWORD n = DeviceCapabilitiesW(printerNameW, nullptr, DC_PAPERS, nullptr, nullptr);
-        DWORD n2 = DeviceCapabilitiesW(printerNameW, nullptr, DC_PAPERNAMES, nullptr, nullptr);
-        DWORD n3 = DeviceCapabilitiesW(printerNameW, nullptr, DC_PAPERSIZE, nullptr, nullptr);
-        if (n != n2 || n != n3 || 0 == n || ((DWORD)-1 == n)) {
-            delete printer;
-            return nullptr;
+    auto query = [&](WORD cap, void* data = nullptr) {
+        return DeviceCapabilitiesW(name, nullptr, cap, (WCHAR*)data, nullptr);
+    };
+    // Driver names occupy fixed length fields and are not always terminated.
+    auto readNames = [&](WORD cap, int count, int width, StrVec& names) {
+        ScopedMem<WCHAR> buffer(AllocArray<WCHAR>((size_t)width * count));
+        if (!buffer.Get() || query(cap, buffer.Get()) != count) return false;
+        for (int i = 0; i < count; ++i) {
+            auto field = buffer.Get() + (size_t)i * width;
+            names.Append(ToUtf8Temp(field, wcsnlen(field, width)));
         }
-        printer->nPaperSizes = (int)n;
-        size_t paperNameSize = 64;
-        printer->papers = AllocArray<WORD>(n);
-        WCHAR* paperNamesSeq = AllocArray<WCHAR>(paperNameSize * (size_t)n + 1); // +1 is "just in case"
-        printer->paperSizes = AllocArray<POINT>(n);
+        return true;
+    };
 
-        DeviceCapabilitiesW(printerNameW, nullptr, DC_PAPERS, (WCHAR*)printer->papers, nullptr);
-        DeviceCapabilitiesW(printerNameW, nullptr, DC_PAPERNAMES, paperNamesSeq, nullptr);
-        DeviceCapabilitiesW(printerNameW, nullptr, DC_PAPERSIZE, (WCHAR*)printer->paperSizes, nullptr);
+    int n = query(DC_PAPERS);
+    if (n <= 0 || n != query(DC_PAPERNAMES) || n != query(DC_PAPERSIZE)) return nullptr;
+    printer->nPaperSizes = n;
+    printer->papers = AllocArray<WORD>(n);
+    printer->paperSizes = AllocArray<POINT>(n);
+    if (!printer->papers || !printer->paperSizes || query(DC_PAPERS, printer->papers) != n ||
+        query(DC_PAPERSIZE, printer->paperSizes) != n ||
+        !readNames(DC_PAPERNAMES, n, 64, printer->paperNames)) return nullptr;
 
-        WCHAR* paperName = paperNamesSeq;
-        for (int i = 0; i < (int)n; i++) {
-            char* name = ToUtf8Temp(paperName);
-            printer->paperNames.Append(name);
-            paperName += paperNameSize;
-        }
-        str::Free(paperNamesSeq);
+    // A printer with no selectable tray can still use its default source.
+    n = query(DC_BINS);
+    if (n > 0 && n == query(DC_BINNAMES)) {
+        printer->bins = AllocArray<WORD>(n);
+        if (printer->bins && query(DC_BINS, printer->bins) == n &&
+            readNames(DC_BINNAMES, n, 24, printer->binNames)) printer->nBins = n;
     }
-
-    {
-        DWORD n = DeviceCapabilitiesW(printerNameW, nullptr, DC_BINS, nullptr, nullptr);
-        DWORD n2 = DeviceCapabilitiesW(printerNameW, nullptr, DC_BINNAMES, nullptr, nullptr);
-        if (n != n2 || ((DWORD)-1 == n)) {
-            delete printer;
-            return nullptr;
-        }
-        printer->nBins = n;
-        // it's ok for nBins to be 0, it means there's only one, default bin
-        if (n > 0) {
-            size_t binNameSize = 24;
-            printer->bins = AllocArray<WORD>(n);
-            WCHAR* binNamesSeq = AllocArray<WCHAR>(binNameSize * n + 1); // +1 is "just in case"
-            DeviceCapabilitiesW(printerNameW, nullptr, DC_BINS, (WCHAR*)printer->bins, nullptr);
-            DeviceCapabilitiesW(printerNameW, nullptr, DC_BINNAMES, binNamesSeq, nullptr);
-            WCHAR* binName = binNamesSeq;
-            for (int i = 0; i < (int)n; i++) {
-                char* name = ToUtf8Temp(binName);
-                printer->binNames.Append(name);
-                binName += binNameSize;
-            }
-            str::Free(binNamesSeq);
-        }
-    }
-
-    {
-        DWORD n;
-
-        n = DeviceCapabilitiesW(printerNameW, nullptr, DC_COLLATE, nullptr, nullptr);
-        printer->canCallate = (n > 0);
-
-        n = DeviceCapabilitiesW(printerNameW, nullptr, DC_COLORDEVICE, nullptr, nullptr);
-        printer->isColor = (n > 0);
-
-        n = DeviceCapabilitiesW(printerNameW, nullptr, DC_DUPLEX, nullptr, nullptr);
-        printer->isDuplex = (n > 0);
-
-        n = DeviceCapabilitiesW(printerNameW, nullptr, DC_STAPLE, nullptr, nullptr);
-        printer->canStaple = (n > 0);
-
-        n = DeviceCapabilitiesW(printerNameW, nullptr, DC_ORIENTATION, nullptr, nullptr);
-        printer->orientation = n;
-    }
-
-Exit:
-    ClosePrinter(hPrinter);
-    return printer;
-}
-
-static void SetCustomPaperSize(Printer* printer, SizeF size) {
-    auto devMode = printer->devMode;
-    devMode->dmPaperSize = 0;
-    devMode->dmPaperWidth = size.dx;
-    devMode->dmPaperLength = size.dy;
-    devMode->dmFields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH;
+    printer->canCallate = query(DC_COLLATE) > 0;
+    printer->isColor = query(DC_COLORDEVICE) > 0;
+    printer->isDuplex = query(DC_DUPLEX) > 0;
+    printer->canStaple = query(DC_STAPLE) > 0;
+    printer->orientation = std::max(0, query(DC_ORIENTATION));
+    return printer.release();
 }
 
 // Make sure dy > dx i.e. it's tall not wide
@@ -284,7 +180,6 @@ static bool PrintToDevice(const PrintData& pd) {
 
     logf("PrintToDevice: printer: '%s', file: '%s'\n", pd.printer->name, pd.engine->FilePath());
     auto progressCb = pd.progressCb;
-    auto abortCookie = pd.abortCookie;
     int res;
 
     EngineBase& engine = *pd.engine;
@@ -347,8 +242,8 @@ static bool PrintToDevice(const PrintData& pd) {
         BOOL ok = OpenPrinterW(printerName, &hPrinter, nullptr);
         if (ok && hPrinter) {
             DocumentPropertiesW(nullptr, hPrinter, printerName, devMode, devMode, mode);
+            ClosePrinter(hPrinter);
         }
-        ClosePrinter(hPrinter);
     }
 
     AutoDeleteDC hdc{CreateDCW(nullptr, printerName, nullptr, devMode)};
@@ -423,14 +318,8 @@ static bool PrintToDevice(const PrintData& pd) {
                 short shrink = 1;
                 do {
                     RenderPageArgs args(pd.sel.at(i).pageNo, zoom / shrink, pd.rotation, clipRegion,
-                                        RenderTarget::Print);
-                    if (abortCookie) {
-                        args.cookie_out = &abortCookie->cookie;
-                    }
+                                        RenderTarget::Print, pd.cancellation);
                     RenderedBitmap* bmp = engine.RenderPage(args);
-                    if (abortCookie) {
-                        abortCookie->Clear();
-                    }
                     if (bmp && bmp->IsValid()) {
                         Size size = bmp->GetSize();
                         Rect rc(offset.x, offset.y, size.dx * shrink, size.dy * shrink);
@@ -536,14 +425,8 @@ static bool PrintToDevice(const PrintData& pd) {
             bool ok = false;
             short shrink = 1;
             do {
-                RenderPageArgs args(pageNo, zoom / shrink, rotation, nullptr, RenderTarget::Print);
-                if (abortCookie) {
-                    args.cookie_out = &abortCookie->cookie;
-                }
+                RenderPageArgs args(pageNo, zoom / shrink, rotation, nullptr, RenderTarget::Print, pd.cancellation);
                 RenderedBitmap* bmp = engine.RenderPage(args);
-                if (abortCookie) {
-                    abortCookie->Clear();
-                }
                 if (bmp && bmp->IsValid()) {
                     auto size = bmp->GetSize();
                     Rect rc(offset.x, offset.y, size.dx * shrink, size.dy * shrink);
@@ -574,27 +457,20 @@ static bool PrintToDevice(const PrintData& pd) {
     return true;
 }
 
+class PrintThreadData;
 struct UpdatePrintProgressData {
-    NotificationWnd* wnd;
+    PrintThreadData* job;
     int current;
     int total;
 };
 
-static void UpdatePrintProgress(UpdatePrintProgressData* d) {
-    int perc = CalcPerc(d->current, d->total);
-    TempStr msg = str::FormatTemp(_TRA("Printing page %d of %d..."), d->current, d->total);
-    UpdateNotificationProgress(d->wnd, msg, perc);
-    delete d;
-}
-
-class PrintThreadData;
+static void UpdatePrintProgress(UpdatePrintProgressData*);
 void RemovePrintNotif(PrintThreadData* self, NotificationWnd*);
 
 class PrintThreadData {
   public:
     NotificationWnd* wnd = nullptr;
-    AbortCookieManager cookie;
-    bool isCanceled = false;
+    RenderCancellation cancellation;
     MainWindow* win = nullptr;
 
     PrintData* data = nullptr;
@@ -602,8 +478,7 @@ class PrintThreadData {
 
     // called when printing has been canceled
     void RemovePrintNotification() {
-        isCanceled = true;
-        cookie.Abort();
+        cancellation.Abort();
         if (this->wnd && IsMainWindowValid(win)) {
             RemoveNotification(this->wnd);
         }
@@ -627,39 +502,44 @@ class PrintThreadData {
     PrintThreadData& operator=(PrintThreadData const&) = delete;
 
     ~PrintThreadData() {
-        CloseHandle(thread);
+        if (thread) CloseHandle(thread);
         delete data;
         RemovePrintNotification();
     }
 
     void UpdateProgress(int current, int total) {
         auto data = new UpdatePrintProgressData;
-        data->wnd = wnd;
+        data->job = this;
         data->current = current;
         data->total = total;
         auto fn = MkFunc0<UpdatePrintProgressData>(UpdatePrintProgress, data);
         uitask::Post(fn, nullptr);
     }
 
-    bool WasCanceled() { return isCanceled || !IsMainWindowValid(win) || win->printCanceled; }
+    bool WasCanceled() { return cancellation.IsAborted(); }
 };
+
+// This and DeletePrinterThread are posted in order from the same worker.
+// Only the UI thread touches the notification, which may already be closed.
+static void UpdatePrintProgress(UpdatePrintProgressData* d) {
+    if (d->job->wnd && !d->job->WasCanceled()) {
+        int perc = CalcPerc(d->current, d->total);
+        TempStr msg = str::FormatTemp(_TRA("Printing page %d of %d..."), d->current, d->total);
+        UpdateNotificationProgress(d->job->wnd, msg, perc);
+    }
+    delete d;
+}
 
 void RemovePrintNotif(PrintThreadData* self, NotificationWnd*) {
     self->RemovePrintNotification();
 }
 
-struct DeletePrinterThreadData {
-    MainWindow* win;
-    HANDLE thread;
-    PrintThreadData* threadData;
-};
-
-static void DeletePrinterThread(DeletePrinterThreadData* d) {
+static void DeletePrinterThread(PrintThreadData* d) {
     auto win = d->win;
-    if (IsMainWindowValid(win) && d->thread == win->printThread) {
+    if (IsMainWindowValid(win) && win->printCancellation == &d->cancellation) {
         win->printThread = nullptr;
+        win->printCancellation = nullptr;
     }
-    delete d->threadData;
     delete d;
 }
 
@@ -673,44 +553,29 @@ static void UpdatePrintProgress(PrintThreadData* ftd, ProgressUpdateData* data) 
 }
 
 static void PrintThread(PrintThreadData* ptd) {
-    MainWindow* win = ptd->win;
-    // wait for PrintToDeviceOnThread to return so that we
-    // close the correct handle to the current printing thread
-    while (!win->printThread) {
-        Sleep(1);
-    }
-
-    HANDLE thread = ptd->thread = win->printThread;
-
     PrintData* pd = ptd->data;
     pd->progressCb = MkFunc1<PrintThreadData, ProgressUpdateData*>(UpdatePrintProgress, ptd);
-    ;
-    pd->abortCookie = &ptd->cookie;
+    pd->cancellation = &ptd->cancellation;
     PrintToDevice(*pd);
 
-    auto data = new DeletePrinterThreadData;
-    data->win = win;
-    data->thread = thread;
-    data->threadData = ptd;
-    auto fn = MkFunc0<DeletePrinterThreadData>(DeletePrinterThread, data);
+    auto fn = MkFunc0<PrintThreadData>(DeletePrinterThread, ptd);
     uitask::Post(fn, "PrintDeleteThread");
-    DestroyTempAllocator();
 }
 
 static void PrintToDeviceOnThread(MainWindow* win, PrintData* data) {
     AbortPrinting(win);
     PrintThreadData* threadData = new PrintThreadData(win, data);
-    win->printThread = nullptr;
     auto fn = MkFunc0(PrintThread, threadData);
-    win->printThread = StartThread(fn, "PrintThread");
+    win->printCancellation = &threadData->cancellation;
+    win->printThread = threadData->thread = StartThread(fn, "PrintThread");
+    if (!threadData->thread) DeletePrinterThread(threadData);
 }
 
 void AbortPrinting(MainWindow* win) {
     if (win->printThread) {
-        win->printCanceled = true;
+        if (win->printCancellation) win->printCancellation->Abort();
         WaitForSingleObject(win->printThread, INFINITE);
     }
-    win->printCanceled = false;
 }
 
 static HGLOBAL GlobalMemDup(const void* data, size_t len) {
@@ -788,7 +653,6 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
         return;
     }
     auto engine = dm->GetEngine();
-    EngineBase* pinnedEngine = nullptr;
     ReportIf(!engine);
     if (!engine) {
         return;
@@ -802,12 +666,20 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
     }
 #endif
 
-    if (win->printThread) {
+    auto tab = win->CurrentTab();
+    auto stillCurrent = [&]() {
+        return IsMainWindowValid(win) && !win->isBeingClosed && win->CurrentTab() == tab &&
+               win->AsFixed() == dm && dm->GetEngine() == engine;
+    };
+    engine->AddRef();
+    defer { SafeEngineRelease(&engine); };
+
+    if (win->printThread && WaitForSingleObject(win->printThread, 0) == WAIT_TIMEOUT) {
         uint type = MB_ICONEXCLAMATION | MB_YESNO | MbRtlReadingMaybe();
         const char* title = _TRA("Printing in progress.");
         const char* msg = _TRA("Printing is still in progress. Abort and start over?");
         int res = MoConfirm(win->hwndFrame, msg, title, type);
-        if (res == IDNO) {
+        if (res != IDYES || !stillCurrent()) {
             return;
         }
     }
@@ -836,7 +708,7 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
     ScopedMem<DLGTEMPLATE> dlgTemplate; // needed for RTL languages
     HPROPSHEETPAGE hPsp = CreatePrintAdvancedPropSheet(&advanced, dlgTemplate);
     pdex.lphPropertyPages = &hPsp;
-    pdex.nPropertyPages = 1;
+    pdex.nPropertyPages = hPsp ? 1 : 0;
 
     PrintData* pd = nullptr;
     DEVMODE* devMode = nullptr;
@@ -847,29 +719,23 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
     }
 
     HRESULT res = PrintDlgExW(&pdex);
+    auto action = pdex.dwResultAction;
+    if (!stillCurrent()) goto Exit;
     if (res != S_OK) {
         logf("PrintCurrentFile: PrintDlgEx failed\n");
         MessageBoxWarning(win->hwndFrame, _TRA("Couldn't initialize printer"), _TRA("Printing problem."));
-    }
-    auto action = pdex.dwResultAction;
-    if (action != PD_RESULT_PRINT) {
-        // it's cancel or apply so silently ignore as it's not an error
         goto Exit;
     }
-
-    // re-validate after modal dialog - tab/document may have changed while dialog was open
-    dm = win->AsFixed();
-    if (!dm) {
-        goto Exit;
+    if (action != PD_RESULT_PRINT && action != PD_RESULT_APPLY) goto Exit;
+    defaultScaleAdv = advanced.scale;
+    if (pdex.hDevMode) {
+        devMode = (DEVMODEW*)GlobalLock(pdex.hDevMode);
+        if (devMode) {
+            defaultDevMode.Set((DEVMODEW*)memdup(devMode, devMode->dmSize + devMode->dmDriverExtra));
+            GlobalUnlock(pdex.hDevMode);
+        }
     }
-    engine = dm->GetEngine();
-    if (!engine) {
-        goto Exit;
-    }
-    pinnedEngine = engine;
-    pinnedEngine->AddRef();
-    rotation = dm->GetRotation();
-    nPages = dm->PageCount();
+    if (action == PD_RESULT_APPLY) goto Exit;
 
     if (!pdex.hDevNames) {
         MessageBoxWarning(win->hwndFrame, _TRA("Couldn't get printer name"), _TRA("Printing problem."));
@@ -893,24 +759,9 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
         goto Exit;
     }
 
-    devMode = (DEVMODEW*)GlobalLock(pdex.hDevMode);
-
-    if (pdex.dwResultAction == PD_RESULT_PRINT || pdex.dwResultAction == PD_RESULT_APPLY) {
-        // remember settings for this process
-        if (devMode) {
-            defaultDevMode.Set((DEVMODEW*)memdup(devMode, devMode->dmSize + devMode->dmDriverExtra));
-        }
-        defaultScaleAdv = advanced.scale;
-    }
-
-    if (devMode) {
-        auto dmCopy = (DEVMODEW*)memdup(devMode, devMode->dmSize + devMode->dmDriverExtra);
-        printer->SetDevMode(dmCopy);
-        GlobalUnlock(pdex.hDevMode);
-    }
-
-    if (pdex.dwResultAction != PD_RESULT_PRINT) {
-        goto Exit;
+    if (devMode && defaultDevMode) {
+        auto saved = defaultDevMode.Get();
+        printer->SetDevMode((DEVMODEW*)memdup(saved, saved->dmSize + saved->dmDriverExtra));
     }
 
     if (pdex.Flags & PD_CURRENTPAGE) {
@@ -937,19 +788,11 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
         }
     }
 
-    // re-validate engine - it may have been invalidated while message boxes were shown
-    dm = win->AsFixed();
-    if (!dm) {
-        goto Exit;
-    }
-    engine = dm->GetEngine();
-    if (!engine) {
-        goto Exit;
-    }
-
-    sel = printSelection ? win->CurrentTab()->selectionOnPage : nullptr;
-    pd = new PrintData(pinnedEngine, printer, ranges, advanced, rotation, sel);
-    SafeEngineRelease(&pinnedEngine);
+    if (!stillCurrent()) goto Exit;
+    sel = printSelection ? tab->selectionOnPage : nullptr;
+    if (printSelection && !sel) goto Exit;
+    pd = new PrintData(engine, printer, ranges, advanced, rotation, sel);
+    printer = nullptr; // owned by PrintData
 
     if (!waitForCompletion && !pd->failedEngineClone) {
         PrintToDeviceOnThread(win, pd);
@@ -959,7 +802,7 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
     }
 
 Exit:
-    SafeEngineRelease(&pinnedEngine);
+    delete printer;
     free(ppr);
     GlobalFree(pdex.hDevNames);
     GlobalFree(pdex.hDevMode);
@@ -1173,6 +1016,27 @@ static void ApplyPrintSettings(Printer* printer, const char* settings, int pageC
     }
 
     for (char* s : rangeList) {
+        // Only compact the options. Paths and driver names may contain spaces.
+        if (auto equal = str::FindChar(s, '=')) {
+            *equal = 0;
+            str::TrimWSInPlace(s, str::TrimOpt::Both);
+            char* value = equal + 1;
+            str::TrimWSInPlace(value, str::TrimOpt::Both);
+            if (str::EqI(s, "bin")) {
+                devMode->dmDefaultSource = GetPaperSourceByName(printer, value);
+                devMode->dmFields |= DM_DEFAULTSOURCE;
+            } else if (str::EqI(s, "paper")) {
+                devMode->dmPaperSize = GetPaperByName(printer, value);
+                devMode->dmFields |= DM_PAPERSIZE;
+            } else if (str::EqI(s, "paperkind")) {
+                devMode->dmPaperSize = GetPaperKind(value);
+                devMode->dmFields |= DM_PAPERSIZE;
+            } else if (str::EqI(s, "output") && *value) {
+                str::ReplaceWithCopy(&printer->output, value);
+            }
+            continue;
+        }
+        str::RemoveCharsInPlace(s, " ");
         int val;
         PRINTPAGERANGE pr{};
         if (str::Parse(s, "%d-%d%$", &pr.nFromPage, &pr.nToPage)) {
@@ -1216,18 +1080,6 @@ static void ApplyPrintSettings(Printer* printer, const char* settings, int pageC
         } else if (str::EqI(s, "monochrome")) {
             devMode->dmColor = DMCOLOR_MONOCHROME;
             devMode->dmFields |= DM_COLOR;
-        } else if (str::StartsWithI(s, "bin=")) {
-            devMode->dmDefaultSource = GetPaperSourceByName(printer, s + 4);
-            devMode->dmFields |= DM_DEFAULTSOURCE;
-        } else if (str::StartsWithI(s, "paper=")) {
-            devMode->dmPaperSize = GetPaperByName(printer, s + 6);
-            devMode->dmFields |= DM_PAPERSIZE;
-        } else if (str::StartsWithI(s, "paperkind=")) {
-            // alternatively allow indicating the paper kind directly by number
-            devMode->dmPaperSize = GetPaperKind(s + 10);
-            devMode->dmFields |= DM_PAPERSIZE;
-        } else if (str::StartsWithI(s, "output=")) {
-            printer->output = str::Dup(s + 7);
         }
     }
 
@@ -1237,30 +1089,27 @@ static void ApplyPrintSettings(Printer* printer, const char* settings, int pageC
     }
 }
 
-static short DetectPrinterPaperSize(EngineBase* engine, Printer* printer) {
-    // get size of first page in tenths of a millimeter in portrait mode
-    RectF mediabox = engine->PageMediabox(1);
-    SizeF size = engine->Transform(mediabox, 1, 254.0f / engine->GetFileDPI(), 0).Size();
-    Size sizeP = NormalizePaperSize(Size(size.dx, size.dy));
-
-    int n = printer->nPaperSizes;
-    auto sizes = printer->paperSizes;
-    // find equivalent paper size with 1mm tolerance
-    for (int i = 0; i < n; i++) {
-        POINT sz = sizes[i];
-        Size pSizeP = NormalizePaperSize(Size(sz.x, sz.y));
-        if (abs(sizeP.dx - pSizeP.dx) <= 10 && abs(sizeP.dy - pSizeP.dy) <= 10) {
-            return printer->papers[i];
+static void SelectPaperForPage(EngineBase* engine, Printer* printer) {
+    // DEVMODE stores both dimensions in tenths of a millimeter as signed shorts.
+    RectF box = engine->PageMediabox(1);
+    SizeF size = engine->Transform(box, 1, 254.f / engine->GetFileDPI(), 0).Size();
+    if (!(size.dx >= 1 && size.dx <= SHRT_MAX && size.dy >= 1 && size.dy <= SHRT_MAX)) return;
+    Size paper((int)roundf(size.dx), (int)roundf(size.dy));
+    Size portrait = NormalizePaperSize(paper);
+    auto dm = printer->devMode;
+    for (int i = 0; i < printer->nPaperSizes; i++) {
+        POINT sz = printer->paperSizes[i];
+        Size known = NormalizePaperSize(Size(sz.x, sz.y));
+        if (abs(portrait.dx - known.dx) <= 10 && abs(portrait.dy - known.dy) <= 10) {
+            dm->dmPaperSize = printer->papers[i];
+            dm->dmFields |= DM_PAPERSIZE;
+            return;
         }
     }
-    return 0;
-}
-
-static void SetPrinterCustomPaperSizeForEngine(EngineBase* engine, Printer* printer) {
-    // get size of first page in tenths of a millimeter
-    RectF mediabox = engine->PageMediabox(1);
-    SizeF size = engine->Transform(mediabox, 1, 254.0f / engine->GetFileDPI(), 0).Size();
-    SetCustomPaperSize(printer, size);
+    dm->dmPaperSize = 0;
+    dm->dmPaperWidth = (short)paper.dx;
+    dm->dmPaperLength = (short)paper.dy;
+    dm->dmFields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH;
 }
 
 bool PrintFile2(EngineBase* engine, char* printerName, bool displayErrors, const char* settings) {
@@ -1310,13 +1159,14 @@ bool PrintFile2(EngineBase* engine, char* printerName, bool displayErrors, const
         Vec<PRINTPAGERANGE> ranges;
 
         ApplyPrintSettings(printer, settings, engine->PageCount(), ranges, advanced);
+        if (printer->output && path::IsSame(printer->output, engine->FilePath())) {
+            logf("PrintFile2: output would overwrite the source document\n");
+            delete printer;
+            return false;
+        }
 
         if (advanced.rotation == PrintRotationAdv::Auto && devMode->dmPaperSize == 0) {
-            if (devMode->dmPaperSize = DetectPrinterPaperSize(engine, printer)) {
-                devMode->dmFields |= DM_PAPERSIZE;
-            } else {
-                SetPrinterCustomPaperSizeForEngine(engine, printer);
-            }
+            SelectPaperForPage(engine, printer);
         }
 
         // takes ownership of printer

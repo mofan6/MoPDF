@@ -95,6 +95,10 @@ class EngineMupdf : public EngineBase {
     // used to track "dirty" state of annotations. not perfect because if we add and delete
     // the same annotation, we should be back to 0
     bool modifiedAnnotations = false;
+    struct AnnotationHistory* annotationHistory = nullptr;
+    unsigned annotationRevision = 0;
+    Vec<int> changedMarkPages;
+    Vec<Annotation*> annotationWrappers; // includes detached marks retained for undo
 
     bool Load(const char* filePath, PasswordUI* pwdUI = nullptr);
     bool Load(IStream* stream, const char* nameHint, PasswordUI* pwdUI = nullptr);
@@ -116,9 +120,10 @@ class EngineMupdf : public EngineBase {
 };
 
 EngineMupdf* AsEngineMupdf(EngineBase* engine);
+void ClearAnnotationHistory(EngineMupdf* engine);
 
 fz_rect ToFzRect(RectF rect);
 RectF ToRectF(fz_rect rect);
 RenderedBitmap* NewRenderedFzPixmap(fz_context* ctx, fz_pixmap* pixmap);
-void MarkNotificationAsModified(EngineMupdf*, Annotation*, AnnotationChange = AnnotationChange::Modify);
+void MarkNotificationAsModified(EngineMupdf*, Annotation*, AnnotationChange = AnnotationChange::Modify, int index = -1);
 Annotation* MakeAnnotationWrapper(EngineMupdf* engine, pdf_annot* annot, int pageNo);

@@ -1,7 +1,7 @@
 [![MoPDF 1.2.0 · 万页 PDF 测试中首屏约 0.3 秒，便携版免安装](docs/images/cover.png)](docs/images/home.png)
 
 <p align="center">
-  <strong><a href="https://github.com/mofan6/MoPDF/releases/latest">下载 MoPDF</a></strong>
+  <strong><a href="https://github.com/mofan6/MoPDF/releases/tag/v1.2.0">下载 MoPDF</a></strong>
   &nbsp; · &nbsp; <a href="docs/guide.md">图文手册</a>
   &nbsp; · &nbsp; <a href="app/docs/MoPDF-Guide.pdf">离线指南</a>
   &nbsp; · &nbsp; <a href="https://github.com/mofan6/MoPDF/issues">反馈问题</a>
@@ -20,9 +20,9 @@
 
 | Windows 设备 | 安装版 · EXE | 便携版 · ZIP |
 | :--- | :--- | :--- |
-| **x64**　大多数 Intel 和 AMD 电脑 | [下载 64 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64-install.exe) | [下载 64 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64.zip) |
-| **x86**　32 位 Windows | [下载 32 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-install.exe) | [下载 32 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0.zip) |
-| **ARM64**　骁龙等 Arm 设备 | [下载 ARM64 安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64-install.exe) | [下载 ARM64 便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64.zip) |
+| **x64**　大多数 Intel 和 AMD 电脑 | [下载 64 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64-install.exe?v=b34d6f00871f) 15.12 MiB | [下载 64 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-64.zip?v=301f795cdbaa) 15.08 MiB |
+| **x86**　32 位 Windows | [下载 32 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-install.exe?v=930b121a18a5) 13.83 MiB | [下载 32 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0.zip?v=463d30a43e4d) 14.36 MiB |
+| **ARM64**　骁龙等 Arm 设备 | [下载 ARM64 安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64-install.exe?v=ceaaafe0f872) 13.76 MiB | [下载 ARM64 便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.0/MoPDF-1.2.0-arm64.zip?v=9b37dab645d9) 14.33 MiB |
 
 安装版为当前用户安装，保留原有的默认阅读器。便携版解压后，双击 `MoPDF.exe` 即可使用。阅读指南和界面字体已内置。
 

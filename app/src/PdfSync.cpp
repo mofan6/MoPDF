@@ -367,7 +367,8 @@ int Pdfsync::DocToSource(int pageNo, Point pt, AutoFreeStr& filename, int* line,
         return PDFSYNCERR_NO_SYNC_AT_LOCATION;
     }
 
-    char* path = srcfiles[found->file];
+    if (found->file >= (size_t)srcfiles.Size()) return PDFSYNCERR_NO_SYNC_AT_LOCATION;
+    char* path = srcfiles[(int)found->file];
     filename.SetCopy(path);
     *line = (int)found->line;
     *col = (int)found->column;
@@ -477,7 +478,7 @@ int Pdfsync::SourceToDoc(const char* srcfilename, int line, int col, int* page, 
             continue;
         }
         firstPage = *page = (int)p.page;
-        RectF rc(SYNC_TO_PDF_COORDINATE(p.x), SYNC_TO_PDF_COORDINATE(p.y), MARK_SIZE, MARK_SIZE);
+        RectF rc((float)SYNC_TO_PDF_COORDINATE(p.x), (float)SYNC_TO_PDF_COORDINATE(p.y), MARK_SIZE, MARK_SIZE);
         // PdfSync coordinates are y-inversed
         RectF mbox = engine->PageMediabox(firstPage);
         rc.y = mbox.dy - (rc.y + rc.dy);
@@ -738,9 +739,10 @@ TryAgainAnsi:
 
         RectF rc;
         rc.x = synctex_node_box_visible_h(node);
-        rc.y = (double)synctex_node_box_visible_v(node) - (double)synctex_node_box_visible_height(node);
-        rc.dx = synctex_node_box_visible_width(node),
-        rc.dy = (double)synctex_node_box_visible_height(node) + (double)synctex_node_box_visible_depth(node);
+        float height = synctex_node_box_visible_height(node);
+        rc.y = synctex_node_box_visible_v(node) - height;
+        rc.dx = synctex_node_box_visible_width(node);
+        rc.dy = height + synctex_node_box_visible_depth(node);
         rects.Append(rc.Round());
     }
 

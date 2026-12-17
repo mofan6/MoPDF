@@ -37,7 +37,6 @@
 namespace {
 constexpr const char* kProject = "https://github.com/mofan6/MoPDF";
 constexpr const char* kUpdateNotice = "MoPDF:check-release";
-static bool checking = false;
 
 const char* Local(const char* cn, const char* tw, const char* en) {
     auto lang = trans::GetCurrentLangCode();
@@ -54,9 +53,12 @@ void Browse(MainWindow* win, const char* path) {
 
 // Only a numeric release tag is used. Never open a URL supplied by the response.
 struct Release : json::ValueVisitor {
-    MainWindow* win = nullptr;
+    // Only the UI thread touches the owner and the notification mode.
     HWND frame = nullptr;
-    char version[32]{};
+    bool manual = false;
+
+    char tag[32]{};
+    const char* Version() const { return (*tag == 'v' || *tag == 'V') ? tag + 1 : tag; }
     bool published = false;
     bool stable = false;
     bool ok = false;
@@ -66,6 +68,7 @@ struct Release : json::ValueVisitor {
             if (str::Eq(path, "/prerelease")) stable = str::Eq(value, "false");
         }
         if (type == json::Type::String && str::Eq(path, "/tag_name")) {
+            const char* rawTag = value;
             if (*value == 'v' || *value == 'V') ++value;
             // Limit each component so numeric comparison cannot overflow.
             int parts = 1, digits = 0;
@@ -75,7 +78,7 @@ struct Release : json::ValueVisitor {
                     digits = 0;
                 } else if (*p < '0' || *p > '9' || ++digits > 8) return true;
             }
-            if (parts == 3 && digits) strcpy_s(version, value);
+            if (parts == 3 && digits) strcpy_s(tag, rawTag);
         }
         return true;
     }
@@ -111,36 +114,55 @@ bool ReadLatest(Release& release) {
         if (body.size() + n > 1024 * 1024 || !body.Append(buffer, n)) return false;
     }
     return body.size() && json::Parse(body.Get(), &release) &&
-           release.published && release.stable && release.version[0];
+           release.published && release.stable && release.tag[0];
 }
+
+// A manual click can take over an in-flight startup request without starting a second one.
+Release* pending = nullptr;
 
 void Finish(Release* result) {
     AutoDelete cleanup(result);
-    checking = false;
-    auto win = result->win;
-    if (!IsMainWindowValid(win) || win->hwndFrame != result->frame) return;
-    RemoveNotificationsForGroup(win->hwndCanvas, kUpdateNotice);
-    if (result->ok && CompareProgramVersion(result->version, CURR_VERSION_STRA) <= 0) {
+    pending = nullptr;
+    bool newer = result->ok && CompareProgramVersion(result->Version(), CURR_VERSION_STRA) > 0;
+    if (!result->manual && !newer) return;
+
+    auto win = FindMainWindowByHwnd(result->frame);
+    if (!win && !result->manual) win = FindMainWindowByHwnd(gLastActiveFrameHwnd);
+    if (!win || win->isBeingClosed) return;
+    if (result->manual) RemoveNotificationsForGroup(win->hwndCanvas, kUpdateNotice);
+    if (!HasPermission(Perm::InternetAccess)) return;
+    if (result->ok && !newer) {
         auto msg = str::FormatTemp("MoPDF %s    ·    %s", CURR_VERSION_STRA, _TRA("You have the latest version."));
         ShowTemporaryNotification(win->hwndCanvas, msg, kNotif5SecsTimeOut);
         return;
     }
-    const char* prompt = result->ok
-        ? str::FormatTemp(Local("发现新版本 MoPDF %s。打开下载页？", "發現新版本 MoPDF %s。開啟下載頁？",
-                                "MoPDF %s is available. Open the download page?"), result->version)
+    if (!CanAccessDisk()) {
+        if (result->manual) {
+            ShowWarningNotification(win->hwndCanvas, Local("请在 GitHub 查看最新版本", "請在 GitHub 查看最新版本",
+                "Check GitHub Releases for the latest version."), kNotif5SecsTimeOut);
+        }
+        return;
+    }
+
+    const char* prompt = newer
+        ? str::FormatTemp(Local("发现新版本 MoPDF %s。前往 GitHub 发布页下载？",
+                                "發現新版本 MoPDF %s。前往 GitHub 發布頁下載？",
+                                "MoPDF %s is available. Open its GitHub release page?"), result->Version())
         : Local("暂时无法检查更新。打开 GitHub 发布页？", "暫時無法檢查更新。開啟 GitHub 發布頁？",
                 "Could not check for updates. Open GitHub Releases?");
-    if (CanAccessDisk() && MoConfirm(win->hwndFrame, prompt, _TRA("MoPDF Update"), MB_YESNO) == IDYES) {
-        if (IsMainWindowValid(win)) Browse(win, "/releases/latest");
-    } else if (!CanAccessDisk()) {
-        ShowWarningNotification(win->hwndCanvas, Local("请在 GitHub 查看最新版本", "請在 GitHub 查看最新版本",
-            "Check GitHub Releases for the latest version."), kNotif5SecsTimeOut);
+    const char* accept = newer ? Local("前往更新", "前往更新", "Get update") : nullptr;
+    const char* cancel = newer ? Local("稍后", "稍後", "Later") : nullptr;
+    if (MoConfirm(win->hwndFrame, prompt, _TRA("MoPDF Update"), MB_YESNO, accept, cancel,
+                  MoConfirmStyle::Update) == IDYES &&
+        IsMainWindowValid(win)) {
+        Browse(win, newer ? str::FormatTemp("/releases/tag/%s", result->tag) : "/releases/latest");
     }
 }
 
 void CheckRelease(Release* result) {
     result->ok = ReadLatest(*result);
     uitask::Post(MkFunc0<Release>(Finish, result), "MoPDF:finish-check");
+    AtomicIntDec(&gDangerousThreadCount);
 }
 } // namespace
 
@@ -149,17 +171,37 @@ void OpenProjectPage(MainWindow* win, bool manual) {
 }
 
 void StartAsyncUpdateCheck(MainWindow* win, UpdateCheck type) {
-    if (type != UpdateCheck::UserInitiated || !HasPermission(Perm::InternetAccess) || checking) return;
-    checking = true;
-    NotificationCreateArgs args;
-    args.hwndParent = win->hwndCanvas;
-    args.msg = _TRA("Checking for update...");
-    args.groupId = kUpdateNotice;
-    ShowNotification(args);
-    auto result = new Release;
-    result->win = win;
-    result->frame = win->hwndFrame;
-    RunAsync(MkFunc0<Release>(CheckRelease, result), "MoPDF:check-release");
+    if (!win || win->isBeingClosed || !HasPermission(Perm::InternetAccess)) return;
+    bool start = !pending;
+    if (start) {
+        pending = new Release;
+        pending->frame = win->hwndFrame;
+    }
+    if (type == UpdateCheck::UserInitiated) {
+        if (pending->manual) {
+            if (pending->frame == win->hwndFrame) return;
+            auto previous = FindMainWindowByHwnd(pending->frame);
+            if (previous) RemoveNotificationsForGroup(previous->hwndCanvas, kUpdateNotice);
+        }
+        pending->manual = true;
+        pending->frame = win->hwndFrame;
+        NotificationCreateArgs args;
+        args.hwndParent = win->hwndCanvas;
+        args.msg = _TRA("Checking for update...");
+        args.groupId = kUpdateNotice;
+        ShowNotification(args);
+    }
+    if (!start) return;
+
+    // Don't tear down the UI task queue while WinHTTP is still running.
+    AtomicIntInc(&gDangerousThreadCount);
+    HANDLE worker = StartThread(MkFunc0<Release>(CheckRelease, pending), "MoPDF:check-release");
+    if (!worker) {
+        AtomicIntDec(&gDangerousThreadCount);
+        Finish(pending);
+        return;
+    }
+    SafeCloseHandle(&worker);
 }
 
 // the assumption is that this is a portable version downloaded to temp directory

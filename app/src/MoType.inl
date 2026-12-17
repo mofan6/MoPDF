@@ -68,7 +68,27 @@ struct GlyphTile {
     float em=0;
     DWORD color=0;
     unsigned age=0;
-    void release(){delete bitmap;bitmap=nullptr;label.clear();}
+    std::vector<BYTE> mask;
+    void release(){delete bitmap;bitmap=nullptr;label.clear();mask.clear();}
+    static DWORD pixel(int coverage,C ink){
+        if(!coverage)return 0;
+        // A small coverage boost preserves fine horizontal CJK strokes.
+        coverage+=coverage*(ink.GetA()-coverage)/2100;
+        return ((DWORD)coverage<<24)|(((coverage*ink.GetR()+127)/255)<<16)|
+               (((coverage*ink.GetG()+127)/255)<<8)|((coverage*ink.GetB()+127)/255);
+    }
+    // An icon may go through many colors during a single hover. Its geometry
+    // stays fixed, so update the small PARGB tile without another text layout.
+    bool tint(C ink){
+        if(mask.empty())return false;
+        gp::BitmapData data{};gp::Rect area(0,0,width,height);
+        if(bitmap->LockBits(&area,gp::ImageLockModeWrite,PixelFormat32bppPARGB,&data)!=gp::Ok)return false;
+        for(int y=0;y<height;y++){
+            auto dst=(DWORD*)((BYTE*)data.Scan0+y*data.Stride);
+            for(int x=0;x<width;x++)dst[x]=pixel((mask[y*width+x]*ink.GetA()+127)/255,ink);
+        }
+        bitmap->UnlockBits(&data);color=ink.GetValue();return true;
+    }
 };
 struct Typography {
     ID2D1Factory* factory=nullptr;
@@ -114,26 +134,29 @@ struct Typography {
         return SUCCEEDED(target->CreateSolidColorBrush(D2D1::ColorF(1.f,1.f,1.f),&brush));
     }
     gp::Bitmap* raster(const wchar_t* label,int w,int h,float em,C color,int style){
-        if(w<1||h<1||w>2560||h>160||w*h>135000)return nullptr;
+        // Wrapped dialog messages can exceed the single-line cache limit at high DPI.
+        bool wrap=(style&TextWrap)!=0;
+        if(w<1||h<1||w>2560||h>(wrap?384:160)||w*h>(wrap?600000:135000))return nullptr;
         int aa=em<30.f&&w*h<40000?3:2;
-        if(!ready(w*aa,h*aa))return nullptr;
-        style&=6; // A single 500-weight face for all script and emphasis variants.
+        style&=TextCenter|TextIcon|TextWrap; // A single 500-weight face for all script and emphasis variants.
         ++age;GlyphTile* item=&cache[0];
         for(auto& t:cache){
             if(t.age<item->age)item=&t;
             if(t.bitmap&&t.em==em&&t.style==style&&t.width==w&&t.height==h&&
-               t.color==color.GetValue()&&t.label==label){t.age=age;return t.bitmap;}
+               t.label==label&&(t.color==color.GetValue()||t.tint(color))){t.age=age;return t.bitmap;}
         }
-        bool icon=style&4;
+        if(!ready(w*aa,h*aa))return nullptr;
+        bool icon=(style&TextIcon)!=0;
+        bool cacheMask=icon&&w*h<=16384;
         const wchar_t* font=icon?(fluent?L"Segoe Fluent Icons":L"Segoe MDL2 Assets"):
             uiFont.family;
         IDWriteTextFormat* format=nullptr;
         auto weight=icon?DWRITE_FONT_WEIGHT_NORMAL:DWRITE_FONT_WEIGHT_MEDIUM;
         if(FAILED(writer->CreateTextFormat(font,icon?nullptr:uiFont.collection.Get(),weight,DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,em*aa,L"zh-CN",&format)))return nullptr;
-        format->SetTextAlignment((style&2)?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);
+        format->SetTextAlignment((style&TextCenter)?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);
         format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        format->SetWordWrapping(wrap?DWRITE_WORD_WRAPPING_WRAP:DWRITE_WORD_WRAPPING_NO_WRAP);
         if(!icon){
             IDWriteInlineObject* dots=nullptr;
             if(SUCCEEDED(writer->CreateEllipsisTrimmingSign(format,&dots))){
@@ -141,7 +164,7 @@ struct Typography {
                 format->SetTrimming(&trim,dots);dots->Release();
             }
         }
-        brush->SetColor(D2D1::ColorF(color.GetR()/255.f,color.GetG()/255.f,color.GetB()/255.f,color.GetA()/255.f));
+        brush->SetColor(D2D1::ColorF(1.f,1.f,1.f,cacheMask?1.f:color.GetA()/255.f));
         target->BeginDraw();
         auto rect=D2D1::RectF(0,0,(float)w*aa,(float)h*aa);
         target->PushAxisAlignedClip(rect,D2D1_ANTIALIAS_MODE_ALIASED);
@@ -155,13 +178,14 @@ struct Typography {
         gp::BitmapData data{};gp::Rect area(0,0,w,h);
         if(b->LockBits(&area,gp::ImageLockModeWrite,PixelFormat32bppPARGB,&data)!=gp::Ok){delete b;return nullptr;}
         WICRect part{0,0,w*aa,h*aa};
-        if(aa==1)hr=surface->CopyPixels(&part,data.Stride,h*data.Stride,(BYTE*)data.Scan0);
-        else {
+        if(cacheMask)item->mask.resize(w*h);
+        {
             IWICBitmapLock* lock=nullptr;
             hr=surface->Lock(&part,WICBitmapLockRead,&lock);
             if(SUCCEEDED(hr)){
                 BYTE* src=nullptr;UINT bytes=0,stride=0;
-                lock->GetStride(&stride);hr=lock->GetDataPointer(&bytes,&src);
+                hr=lock->GetStride(&stride);
+                if(SUCCEEDED(hr))hr=lock->GetDataPointer(&bytes,&src);
                 if(SUCCEEDED(hr))for(int y=0;y<h;y++){
                     auto dst=(DWORD*)((BYTE*)data.Scan0+y*data.Stride);
                     auto p=src+aa*y*stride;
@@ -169,11 +193,11 @@ struct Typography {
                         int sum=p[3]+p[7]+p[stride+3]+p[stride+7];
                         if(aa==3)sum+=p[11]+p[stride+11]+p[2*stride+3]+p[2*stride+7]+p[2*stride+11];
                         int coverage=aa==2?(sum+2)/4:(sum+4)/9;
-                        if(!coverage){dst[x]=0;continue;}
-                        // A small coverage boost preserves fine horizontal CJK strokes.
-                        coverage+=coverage*(color.GetA()-coverage)/2100;
-                        dst[x]=((DWORD)coverage<<24)|(((coverage*color.GetR()+127)/255)<<16)|
-                            (((coverage*color.GetG()+127)/255)<<8)|((coverage*color.GetB()+127)/255);
+                        if(cacheMask){
+                            item->mask[y*w+x]=(BYTE)coverage;
+                            coverage=(coverage*color.GetA()+127)/255;
+                        }
+                        dst[x]=GlyphTile::pixel(coverage,color);
                     }
                 }
                 lock->Release();

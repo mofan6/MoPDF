@@ -40,8 +40,7 @@ void TooltipRemoveAll(HWND hwnd) {
     for (int i = n - 1; i >= 0; i--) {
         TOOLINFOW ti{};
         ti.cbSize = sizeof(ti);
-        BOOL ok = SendMessageW(hwnd, TTM_ENUMTOOLS, i, (LPARAM)&ti);
-        if (ok) {
+        if (SendMessageW(hwnd, TTM_ENUMTOOLS, i, (LPARAM)&ti)) {
             SendMessageW(hwnd, TTM_DELTOOL, 0, (LPARAM)&ti);
         }
     }
@@ -66,7 +65,7 @@ void TooltipAddTools(HWND hwnd, HWND owner, TooltipInfo* tools, int nTools) {
         ti.lpszText = (WCHAR*)ws;
         ti.rect = ToRECT(tti.r);
         ti.uFlags = TTF_SUBCLASS; // TODO: do I need this ?
-        BOOL ok = SendMessageW(hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        auto ok = SendMessageW(hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti);
         ReportIfFast(!ok);
     }
     bool isRtl = nRtl > nLtr;
@@ -163,7 +162,7 @@ int Tooltip::Add(const char* s, const Rect& rc, bool multiline) {
     ti.uFlags = TTF_SUBCLASS;
     ti.rect = ToRECT(rc);
     ti.lpszText = (WCHAR*)ws;
-    BOOL ok = SendMessageW(hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    auto ok = SendMessageW(hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti);
     if (!ok) {
         ReportIfFast(!ok);
         return -1;

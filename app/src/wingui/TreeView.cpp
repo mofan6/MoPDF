@@ -49,7 +49,8 @@ HWND TreeView::Create(const CreateArgs& args) {
     cargs.font = args.font;
     cargs.style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
     cargs.style |= TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS;
-    cargs.style |= TVS_TRACKSELECT | TVS_NOHSCROLL | TVS_INFOTIP;
+    cargs.style |= TVS_TRACKSELECT | TVS_NOHSCROLL;
+    cargs.style |= args.tooltips ? TVS_INFOTIP : TVS_NOTOOLTIPS;
     cargs.exStyle = args.exStyle | TVS_EX_DOUBLEBUFFER;
     cargs.isRtl = args.isRtl;
 
@@ -73,7 +74,9 @@ HWND TreeView::Create(const CreateArgs& args) {
     TreeView_SetUnicodeFormat(hwnd, true);
     TreeView_SetItemHeight(hwnd,std::max((int)TreeView_GetItemHeight(hwnd), MulDiv(26,(int)GetDpiForWindow(hwnd),96)));
 
-    SetToolTipsDelayTime(TTDT_AUTOPOP, 32767);
+    if (args.tooltips) {
+        SetToolTipsDelayTime(TTDT_AUTOPOP, 32767);
+    }
 
     // TODO:
     // must be done at the end. Doing  SetWindowStyle() sends bogus (?)

@@ -338,9 +338,9 @@ RenderedBitmap* EngineEbook::RenderPage(RenderPageArgs& args) {
     g.SetTransform(&m);
 
     EbookAbortCookie* cookie = nullptr;
-    if (args.cookie_out) {
+    if (args.cancellation) {
         cookie = new EbookAbortCookie();
-        *args.cookie_out = cookie;
+        args.cancellation->Publish(cookie);
     }
 
     ScopedCritSec scope(&pagesAccess);

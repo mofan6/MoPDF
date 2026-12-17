@@ -170,7 +170,7 @@ struct WindowScroll {
     bool painting = false;
     C background() const {
         if (kind == ScrollOwner::Document) return Mo::ink(colors().canvas);
-        if (kind == ScrollOwner::Outline) return Mo::ink(blend(colors().tile, colors().panel, 132));
+        if (kind == ScrollOwner::Outline) return Mo::ink(outlineBackground());
         return tile();
     }
 

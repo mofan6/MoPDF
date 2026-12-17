@@ -49,39 +49,33 @@ RenderCache::RenderCache() : maxTileSize({GetSystemMetrics(SM_CXSCREEN), GetSyst
     InitializeCriticalSection(&requestAccess);
 
     startRendering = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-    renderThread = CreateThread(nullptr, 0, RenderCacheThread, this, 0, nullptr);
+    if (startRendering) renderThread = CreateThread(nullptr, 0, RenderCacheThread, this, 0, nullptr);
     ReportIf(nullptr == renderThread);
 }
 
 RenderCache::~RenderCache() {
-    EnterCriticalSection(&requestAccess);
-    EnterCriticalSection(&cacheAccess);
-
-    // wait for shutdown
+    // The worker needs both locks to finish. Never destroy its locks or
+    // events while it can still be inside RenderPage or Add.
     AtomicBoolSet(&shouldExit, true);
-    // wake the thread in case it's waiting on startRendering event
-    SetEvent(startRendering);
-    DWORD res = WaitForSingleObject(renderThread, 5000);
-    if (res == WAIT_TIMEOUT) {
-        logf("RenderCache::WaitForShutdown: thread didn't exit in 5 seconds\n");
+    AbortCurrentRequest();
+    if (startRendering) SetEvent(startRendering);
+    if (renderThread) {
+        WaitForSingleObject(renderThread, INFINITE);
+        CloseHandle(renderThread);
     }
-
-    CloseHandle(renderThread);
-    CloseHandle(startRendering);
+    if (startRendering) CloseHandle(startRendering);
     if (curReq || 0 != requestCount || cacheCount != 0) {
         logvf("RenderCache::~RenderCache: curReq: 0x%p, requestCount: %d, cacheCount: %d\n", curReq, requestCount,
               cacheCount);
         ReportIf(true);
     }
 
-    LeaveCriticalSection(&cacheAccess);
     DeleteCriticalSection(&cacheAccess);
-    LeaveCriticalSection(&requestAccess);
     DeleteCriticalSection(&requestAccess);
 }
 
 /* Find a bitmap for a page defined by <dm> and <pageNo> and optionally also
-   <rotation> and <zoom> in the cache - call DropCacheEntry when you
+   <rotation> and <zoom> in the cache - call ReleaseEntry when you
    no longer need a found entry. */
 BitmapCacheEntry* RenderCache::Find(DisplayModel* dm, int pageNo, int rotation, float zoom, TilePosition* tile) {
     ScopedCritSec scope(&cacheAccess);
@@ -101,48 +95,30 @@ BitmapCacheEntry* RenderCache::Find(DisplayModel* dm, int pageNo, int rotation, 
 bool RenderCache::Exists(DisplayModel* dm, int pageNo, int rotation, float zoom, TilePosition* tile) {
     BitmapCacheEntry* entry = Find(dm, pageNo, rotation, zoom, tile);
     if (entry) {
-        DropCacheEntry(entry);
+        ReleaseEntry(entry);
     }
     return entry != nullptr;
 }
 
-bool RenderCache::DropCacheEntry(BitmapCacheEntry* entry) {
+void RenderCache::ReleaseEntry(BitmapCacheEntry* entry) {
     ScopedCritSec scope(&cacheAccess);
-    ReportIf(!entry);
-    if (!entry) {
-        return false;
-    }
-    int idx = entry->cacheIdx;
-    ReportIf(idx < 0);
-    ReportIf(idx >= cacheCount);
-    if ((idx < 0) || (idx >= cacheCount)) {
-        return false;
-    }
     ReportIf(entry->refs <= 0);
-    --entry->refs;
-    if (entry->refs > 0) {
-        return false;
-    }
-    ReportIf(entry->refs != 0);
-    ReportIf(cache[idx] != entry);
-    logvf("RenderCache::DropCacheEntry: dm: 0x%p, pageNo: %d, rotation: %d, zoom: %.2f\n", entry->dm, entry->pageNo,
-          entry->rotation, entry->zoom);
+    if (--entry->refs == 0) delete entry;
+}
 
-    delete entry;
-
-    // fast removal by replacing freed item with the item at the end
-    cache[idx] = nullptr;
-    int lastIdx = cacheCount - 1;
-    if ((lastIdx >= 0) && (idx != lastIdx)) {
-        cache[idx] = cache[lastIdx];
+// Called under cacheAccess. Eviction releases only the cache's ownership.
+// A paint in progress can finish using the detached bitmap safely.
+void RenderCache::RemoveEntry(BitmapCacheEntry* entry) {
+    int idx = entry->cacheIdx;
+    ReportIf(idx < 0 || idx >= cacheCount || cache[idx] != entry);
+    int last = --cacheCount;
+    if (idx != last) {
+        cache[idx] = cache[last];
         cache[idx]->cacheIdx = idx;
-        cache[lastIdx] = nullptr;
     }
-    cacheCount--;
-    ReportIf(cacheCount < 0);
-
-    // LogCacheSize();
-    return true;
+    cache[last] = nullptr;
+    entry->cacheIdx = -1;
+    ReleaseEntry(entry);
 }
 
 static bool FreeIfFull(RenderCache* rc, const PageRenderRequest& req) {
@@ -156,52 +132,46 @@ static bool FreeIfFull(RenderCache* rc, const PageRenderRequest& req) {
     for (int i = 0; i < n; i++) {
         auto entry = rc->cache[i];
         if (entry->dm == dm && !dm->PageVisibleNearby(entry->pageNo)) {
-            bool didDrop = rc->DropCacheEntry(entry);
-            if (didDrop) {
-                return true;
-            }
+            rc->RemoveEntry(entry);
+            return true;
         }
     }
 
     // ... or just the oldest cached page
     for (int i = 0; i < n; i++) {
         auto entry = rc->cache[i];
-        if (entry->dm == dm) {
-            // don't free pages from the document we're currently displaying
-            // as it leads to flicker
-            // TODO: it can still flicker if the dm is from a visible tab
-            // in a different window, but it's harder to detect
-            continue;
-        }
-        bool didDrop = rc->DropCacheEntry(entry);
-        if (didDrop) {
+        if (entry->dm != dm || entry->outOfDate) {
+            rc->RemoveEntry(entry);
             return true;
         }
     }
     return false;
 }
 
-void RenderCache::Add(PageRenderRequest& req, RenderedBitmap* bmp) {
+bool RenderCache::Add(PageRenderRequest& req, RenderedBitmap* bmp) {
+    ScopedCritSec request(&requestAccess);
+    if (cancellation.IsAborted()) {
+        delete bmp;
+        return false;
+    }
     ScopedCritSec scope(&cacheAccess);
     ReportIf(!req.dm);
-
-    req.rotation = NormalizeRotation(req.rotation);
-    ReportIf(cacheCount > MAX_BITMAPS_CACHED);
 
     /* It's possible there still is a cached bitmap with different zoom/rotation */
     FreePage(req.dm, req.pageNo, &req.tile);
 
-    bool hasSpace = FreeIfFull(this, req);
-    ReportIf(!hasSpace); // TODO: FreeIfFull() might actually fail to free
-    ReportIf(cacheCount > MAX_BITMAPS_CACHED);
+    if (!FreeIfFull(this, req)) {
+        delete bmp;
+        return false;
+    }
 
     // Copy the PageRenderRequest as it will be reused
-    auto entry = new BitmapCacheEntry(req.dm, req.pageNo, req.rotation, req.zoom, req.tile, bmp);
+    auto entry = new BitmapCacheEntry(req.dm, req.pageNo, NormalizeRotation(req.rotation), req.zoom, req.tile, bmp);
     entry->cacheIdx = cacheCount;
     cache[cacheCount] = entry;
     cacheCount++;
 
-    // LogCacheSize();
+    return true;
 }
 
 static RectF GetTileRect(RectF pagerect, TilePosition tile) {
@@ -280,7 +250,7 @@ void RenderCache::FreePage(DisplayModel* dm, int pageNo, TilePosition* tile) {
                           tile->row == (USHORT)-1 && entry->tile.res == 0 && entry->outOfDate);
         }
         if (shouldFree) {
-            DropCacheEntry(entry);
+            RemoveEntry(entry);
         }
     }
 }
@@ -292,7 +262,7 @@ void RenderCache::FreeForDisplayModel(DisplayModel* dm) {
     for (int i = cacheCount - 1; i >= 0; i--) {
         BitmapCacheEntry* entry = cache[i];
         if (entry->dm == dm) {
-            DropCacheEntry(entry);
+            RemoveEntry(entry);
         }
     }
 }
@@ -309,7 +279,7 @@ void RenderCache::FreeNotVisible() {
             shouldFree = !IsTileVisible(entry->dm, entry->pageNo, entry->tile, 2.0);
         }
         if (shouldFree) {
-            DropCacheEntry(entry);
+            RemoveEntry(entry);
         }
     }
 }
@@ -378,12 +348,9 @@ USHORT RenderCache::GetTileRes(DisplayModel* dm, int pageNo) const {
         factorAvg /= 2.0;
     }
 
-    USHORT res = 0;
-    if (factorAvg > 1.5) {
-        res = (USHORT)ceilf(log(factorAvg) / log(2.0f));
-    }
-    // limit res to 30, so that (1 << res) doesn't overflow for 32-bit signed int
-    return std::min(res, (USHORT)30);
+    // Clamp before narrowing so that (1 << res) always fits a signed int.
+    if (!(factorAvg > 1.5f)) return 0;
+    return (USHORT)std::min(30.f, ceilf(log2f(factorAvg)));
 }
 
 // get the maximum resolution available for the given page
@@ -449,14 +416,14 @@ void RenderCache::RequestRendering(DisplayModel* dm, int pageNo, TilePosition ti
     logvf("RenderCache::RequestRendering: pageNo %d\n", pageNo);
     ScopedCritSec scope(&requestAccess);
     ReportIf(!dm);
-    if (!dm || dm->pauseRendering) {
+    if (!dm || AtomicBoolGet(&dm->pauseRendering)) {
         return;
     }
 
     int rotation = NormalizeRotation(dm->GetRotation());
     float zoom = dm->GetZoomReal(pageNo);
 
-    if (curReq && (curReq->pageNo == pageNo) && (curReq->dm == dm) && (curReq->tile == tile)) {
+    if (curReq && !cancellation.IsAborted() && (curReq->pageNo == pageNo) && (curReq->dm == dm) && (curReq->tile == tile)) {
         if ((curReq->zoom == zoom) && (curReq->rotation == rotation)) {
             /* we're already rendering exactly the same page */
             return;
@@ -487,6 +454,7 @@ void RenderCache::RequestRendering(DisplayModel* dm, int pageNo, TilePosition ti
                    zoom or rotation, so only replace this request */
                 req->zoom = zoom;
                 req->rotation = rotation;
+                req->pageRect = GetTileRectUser(dm->GetEngine(), pageNo, rotation, zoom, tile);
             }
             return;
         }
@@ -513,7 +481,7 @@ bool RenderCache::Render(DisplayModel* dm, int pageNo, int rotation, float zoom,
                          const OnBitmapRendered* renderCb) {
     logvf("RenderCache::Render: pageNo %d\n", pageNo);
     ReportIf(!dm);
-    if (!dm || dm->pauseRendering) {
+    if (!dm || AtomicBoolGet(&dm->pauseRendering)) {
         return false;
     }
 
@@ -524,6 +492,7 @@ bool RenderCache::Render(DisplayModel* dm, int pageNo, int rotation, float zoom,
 
     ScopedCritSec scope(&requestAccess);
     PageRenderRequest* newRequest;
+    if (!renderThread || AtomicBoolGet(&shouldExit)) return false;
 
     /* add request to the queue */
     if (requestCount == MAX_PAGE_REQUESTS) {
@@ -547,14 +516,13 @@ bool RenderCache::Render(DisplayModel* dm, int pageNo, int rotation, float zoom,
         newRequest->pageRect = GetTileRectUser(dm->GetEngine(), pageNo, rotation, zoom, *tile);
         newRequest->tile = *tile;
     } else if (pageRect) {
+        newRequest->tile = TilePosition();
         newRequest->pageRect = *pageRect;
         // can't cache bitmaps that aren't for a given tile
         ReportIf(!renderCb);
     } else {
         CrashMe();
     }
-    newRequest->abort = false;
-    newRequest->abortCookie = nullptr;
     newRequest->timestamp = GetTickCount();
     newRequest->renderCb = renderCb;
 
@@ -563,10 +531,15 @@ bool RenderCache::Render(DisplayModel* dm, int pageNo, int rotation, float zoom,
     return true;
 }
 
+bool RenderCache::IsRenderQueueFull() {
+    ScopedCritSec scope(&requestAccess);
+    return requestCount >= MAX_PAGE_REQUESTS;
+}
+
 int RenderCache::GetRenderDelay(DisplayModel* dm, int pageNo, TilePosition tile) {
     ScopedCritSec scope(&requestAccess);
 
-    if (curReq && curReq->pageNo == pageNo && curReq->dm == dm && curReq->tile == tile) {
+    if (curReq && !cancellation.IsAborted() && curReq->pageNo == pageNo && curReq->dm == dm && curReq->tile == tile) {
         return GetTickCount() - curReq->timestamp;
     }
 
@@ -582,7 +555,7 @@ int RenderCache::GetRenderDelay(DisplayModel* dm, int pageNo, TilePosition tile)
 bool RenderCache::GetNextRequest(PageRenderRequest* req) {
     ScopedCritSec scope(&requestAccess);
 
-    if (requestCount == 0) {
+    if (requestCount == 0 || AtomicBoolGet(&shouldExit)) {
         return false;
     }
 
@@ -592,7 +565,6 @@ bool RenderCache::GetNextRequest(PageRenderRequest* req) {
     *req = requests[requestCount];
     curReq = req;
     ReportIf(requestCount < 0);
-    ReportIf(req->abort);
 
     return true;
 }
@@ -600,34 +572,22 @@ bool RenderCache::GetNextRequest(PageRenderRequest* req) {
 bool RenderCache::ClearCurrentRequest() {
     ScopedCritSec scope(&requestAccess);
     if (curReq) {
-        delete curReq->abortCookie;
+        cancellation.Reset();
+        curReq = nullptr;
+        WakeAllConditionVariable(&requestFinished);
     }
-    curReq = nullptr;
-
-    bool isQueueEmpty = requestCount == 0;
-    return isQueueEmpty;
+    return requestCount == 0;
 }
 
-/* Wait until rendering of a page beloging to <dm> has finished. */
-/* TODO: this might take some time, would be good to show a dialog to let the
-   user know he has to wait until we finish */
+// Sleep without holding the queue lock. The renderer notifies us as soon
+// as it no longer references this model, including the early return paths.
 void RenderCache::CancelRendering(DisplayModel* dm) {
+    ScopedCritSec scope(&requestAccess);
     ClearQueueForDisplayModel(dm);
-
-    for (;;) {
-        EnterCriticalSection(&requestAccess);
-        if (!curReq || (curReq->dm != dm)) {
-            // to be on the safe side
-            ClearQueueForDisplayModel(dm);
-            LeaveCriticalSection(&requestAccess);
-            return;
-        }
-
-        AbortCurrentRequest();
-        LeaveCriticalSection(&requestAccess);
-
-        /* TODO: busy loop is not good, but I don't have a better idea */
-        Sleep(50);
+    while (curReq && curReq->dm == dm) {
+        cancellation.Abort();
+        SleepConditionVariableCS(&requestFinished, &requestAccess, INFINITE);
+        ClearQueueForDisplayModel(dm);
     }
 }
 
@@ -638,16 +598,15 @@ void RenderCache::ClearQueueForDisplayModel(DisplayModel* dm, int pageNo, TilePo
     for (int i = 0; i < reqCount; i++) {
         PageRenderRequest* req = &(requests[i]);
         bool shouldRemove = req->dm == dm && (pageNo == kInvalidPageNo || req->pageNo == pageNo) &&
-                            (!tile || req->tile.res != tile->res || !IsTileVisible(dm, req->pageNo, *tile, 0.5));
-        if (i != curPos) {
-            requests[curPos] = requests[i];
-        }
+                            (!tile || (!req->renderCb && (req->tile.res != tile->res ||
+                             !IsTileVisible(dm, req->pageNo, req->tile, 0.5))));
         if (shouldRemove) {
             if (req->renderCb) {
                 req->renderCb->Call(nullptr);
             }
             requestCount--;
         } else {
+            if (i != curPos) requests[curPos] = *req;
             curPos++;
         }
     }
@@ -655,13 +614,7 @@ void RenderCache::ClearQueueForDisplayModel(DisplayModel* dm, int pageNo, TilePo
 
 void RenderCache::AbortCurrentRequest() {
     ScopedCritSec scope(&requestAccess);
-    if (!curReq) {
-        return;
-    }
-    if (curReq->abortCookie) {
-        curReq->abortCookie->Abort();
-    }
-    curReq->abort = true;
+    if (curReq) cancellation.Abort();
 }
 
 static DWORD WINAPI RenderCacheThread(LPVOID data) {
@@ -670,10 +623,12 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
     RenderedBitmap* bmp;
 
     for (;;) {
+        bool idle = cache->ClearCurrentRequest();
+        ResetTempAllocator();
         if (AtomicBoolGet(&cache->shouldExit)) {
             break;
         }
-        if (cache->ClearCurrentRequest()) {
+        if (idle) {
             DWORD waitResult = WaitForSingleObject(cache->startRendering, INFINITE);
             if (AtomicBoolGet(&cache->shouldExit)) {
                 break;
@@ -692,7 +647,7 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
             continue;
         }
 
-        if (req.dm->pauseRendering) {
+        if (AtomicBoolGet(&req.dm->pauseRendering) || cache->cancellation.IsAborted()) {
             if (req.renderCb) {
                 req.renderCb->Call(nullptr);
             }
@@ -702,16 +657,13 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
         // make sure that we have extracted page text for
         // all rendered pages to allow text selection and
         // searching without any further delays
-        if (!req.dm->textCache->HasTextForPage(req.pageNo)) {
-            req.dm->textCache->GetTextForPage(req.pageNo);
-        }
+        req.dm->textCache->GetTextForPage(req.pageNo);
 
-        ReportIf(req.abortCookie != nullptr);
         EngineBase* engine = req.dm->GetEngine();
-        RenderPageArgs args(req.pageNo, req.zoom, req.rotation, &req.pageRect, RenderTarget::View, &req.abortCookie);
+        RenderPageArgs args(req.pageNo, req.zoom, req.rotation, &req.pageRect, RenderTarget::View, &cache->cancellation);
         auto timeStart = TimeGet();
-        bmp = engine->RenderPage(args);
-        if (req.abort) {
+        bmp = cache->cancellation.IsAborted() ? nullptr : engine->RenderPage(args);
+        if (cache->cancellation.IsAborted()) {
             delete bmp;
             if (req.renderCb) {
                 req.renderCb->Call(nullptr);
@@ -733,10 +685,8 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
             if (bmp && !engine->IsImageCollection()) {
                 UpdateBitmapColors(bmp->GetBitmap(), cache->textColor, cache->backgroundColor);
             }
-            cache->Add(req, bmp);
-            req.dm->RepaintDisplay();
+            if (cache->Add(req, bmp)) req.dm->RepaintDisplay();
         }
-        ResetTempAllocator();
     }
     logf("RenderCacheThread: exiting\n");
     DestroyTempAllocator();
@@ -758,9 +708,13 @@ int RenderCache::PaintTile(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, T
             }
             entry = Find(dm, pageNo, dm->GetRotation(), kInvalidZoom, &tile);
         }
-        renderDelay = GetRenderDelay(dm, pageNo, tile);
-        if (renderMissing && RENDER_DELAY_UNDEFINED == renderDelay && !IsRenderQueueFull()) {
-            RequestRendering(dm, pageNo, tile);
+        // Keep a usable tile across intermediate zooms. Newly exposed
+        // pages without a cached tile can still start rendering immediately.
+        if (!entry || !dm->IsResizePreview()) {
+            renderDelay = GetRenderDelay(dm, pageNo, tile);
+            if (renderMissing && RENDER_DELAY_UNDEFINED == renderDelay && !IsRenderQueueFull()) {
+                RequestRendering(dm, pageNo, tile);
+            }
         }
     }
     RenderedBitmap* renderedBmp = entry ? entry->bitmap : nullptr;
@@ -774,7 +728,7 @@ int RenderCache::PaintTile(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, T
         }
 
         if (entry) {
-            DropCacheEntry(entry);
+            ReleaseEntry(entry);
         }
         return renderDelay;
     }
@@ -796,7 +750,9 @@ int RenderCache::PaintTile(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, T
             ySrc = (int)(ySrc * factor);
             int dxSrc = (int)(bounds.dx * factor);
             int dySrc = (int)(bounds.dy * factor);
+            int oldMode = dm->IsResizePreview() ? SetStretchBltMode(hdc, COLORONCOLOR) : 0;
             StretchBlt(hdc, xDst, yDst, dxDst, dyDst, bmpDC, xSrc, ySrc, dxSrc, dySrc, SRCCOPY);
+            if (oldMode) SetStretchBltMode(hdc, oldMode);
         } else {
             BitBlt(hdc, xDst, yDst, dxDst, dyDst, bmpDC, xSrc, ySrc, SRCCOPY);
         }
@@ -819,7 +775,7 @@ int RenderCache::PaintTile(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, T
         ReportIf(renderedReplacement && !*renderedReplacement);
     }
 
-    DropCacheEntry(entry);
+    ReleaseEntry(entry);
     return 0;
 }
 
@@ -847,7 +803,7 @@ int RenderCache::Paint(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, PageI
         bounds = pageInfo->pageOnScreen.Intersect(bounds);
 
         RectF area = ToRectF(bounds);
-        area.Offset(-pageInfo->pageOnScreen.x, -pageInfo->pageOnScreen.y);
+        area.Offset(-(float)pageInfo->pageOnScreen.x, -(float)pageInfo->pageOnScreen.y);
         area = dm->GetEngine()->Transform(area, pageNo, zoom, rotation, true);
 
         RenderPageArgs args(pageNo, zoom, rotation, &area);

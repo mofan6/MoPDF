@@ -70,6 +70,7 @@ HANDLE StartThread(const Func0& fn, const char* threadName) {
     DWORD threadId = 0;
     HANDLE hThread = CreateThread(nullptr, 0, ThreadFunc0, (void*)fp, 0, &threadId);
     if (!hThread) {
+        delete fp;
         return nullptr;
     }
     if (threadName != nullptr) {
