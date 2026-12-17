@@ -20,6 +20,7 @@
 #include "MoPDFConfig.h"
 #include "DisplayModel.h"
 #include "FileHistory.h"
+#include "FileThumbnails.h"
 #include "GlobalPrefs.h"
 #include "ProgressUpdateUI.h"
 #include "MoPDF.h"
@@ -84,6 +85,50 @@ TempStr GetSettingsFileNameTemp() {
 // this could be virtual path when running in app store
 TempStr GetSettingsPathTemp() {
     return GetPathInAppDataDirTemp(GetSettingsFileNameTemp());
+}
+
+// Older portable builds kept their profile beside the executable. Import only
+// missing files and leave the source intact for the old build and removable media.
+static bool ImportPortableFile(const char* dst, const char* src) {
+    auto attrs = file::GetAttributes(src);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        return false;
+    }
+    if (!file::Copy(dst, src, true)) {
+        return false;
+    }
+    if (attrs & FILE_ATTRIBUTE_READONLY) {
+        file::SetAttributes(dst, FILE_ATTRIBUTE_NORMAL);
+    }
+    return true;
+}
+
+static bool ImportPortableSettings(const char* target) {
+    if (!IsRunningInPortableMode() || (gCli && gCli->appdataDir) || file::Exists(target) ||
+        !HasPermission(Perm::SavePreferences | Perm::DiskAccess)) {
+        return false;
+    }
+    auto legacy = path::JoinTemp(GetSelfExeDirTemp(), GetSettingsFileNameTemp());
+    return ImportPortableFile(target, legacy);
+}
+
+static void ImportPortableThumbnails() {
+    auto cache = GetThumbnailCacheDirTemp();
+    auto legacy = path::JoinTemp(GetSelfExeDirTemp(), path::GetBaseNameTemp(cache));
+    if (!dir::Exists(legacy) || (file::GetAttributes(legacy) & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return;
+    }
+    // Only bring over the thumbnails referenced by the imported history.
+    Vec<FileState*> frequent;
+    gFileHistory.GetFrequencyOrder(frequent);
+    int n = 0;
+    for (auto fs : frequent) {
+        if (n++ >= kFileHistoryMaxFrequent * 2) break;
+        auto dst = GetThumbnailPathTemp(fs->filePath);
+        if (!dst || file::Exists(dst)) continue;
+        auto src = path::JoinTemp(legacy, path::GetBaseNameTemp(dst));
+        if (file::Exists(src) && dir::Create(cache)) ImportPortableFile(dst, src);
+    }
 }
 
 static void setMin(int& i, int minVal) {
@@ -181,6 +226,7 @@ bool LoadSettings() {
 
     GlobalPrefs* gprefs = nullptr;
     TempStr settingsPath = GetSettingsPathTemp();
+    bool imported = ImportPortableSettings(settingsPath);
     {
         ByteSlice prefsData = file::ReadFile(settingsPath);
 
@@ -259,6 +305,9 @@ bool LoadSettings() {
 
     // TODO: verify that all states have a non-nullptr file path?
     gFileHistory.UpdateStatesSource(gprefs->fileStates);
+    if (imported && gprefs->rememberOpenedFiles) {
+        ImportPortableThumbnails();
+    }
     //    auto fontName = ToWStrTemp(gprefs->fixedPageUI.ebookFontName);
     //    SetDefaultEbookFont(fontName.Get(), gprefs->fixedPageUI.ebookFontSize);
 

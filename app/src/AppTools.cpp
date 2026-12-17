@@ -130,12 +130,13 @@ TempStr GetAppDataDirTemp() {
     bool isPortable = IsRunningInPortableMode();
     TempStr dir = nullptr;
     if (isPortable) {
-        dir = GetSelfExeDirTemp();
-        // sometimes people put executable in directory like c:\windows
-        // and we can't write to it. in that case we'll fall back to %APPDATA%
-        if (!dir::HasWriteAccess(dir)) {
-            logf("GetAppDataDirTemp: no write access to '%s'\n", dir);
-            dir = nullptr;
+        // Follow the user's Documents folder, including redirected locations.
+        // Never probe or create files beside a portable executable.
+        if (auto documents = GetSpecialFolderTemp(CSIDL_PERSONAL, true)) {
+            auto profile = path::JoinTemp(documents, kAppName);
+            if (dir::Create(profile) && dir::HasWriteAccess(profile)) {
+                dir = profile;
+            }
         }
     }
     if (!dir) {
@@ -146,6 +147,11 @@ TempStr GetAppDataDirTemp() {
             dir = GetTempDirTemp(); // shouldn't happen, last chance thing
         }
         dir = path::JoinTemp(dir, kAppName);
+        if (isPortable) {
+            // Documents may be offline or protected. Keep this fallback
+            // separate from an installed reader's profile on the same PC.
+            dir = path::JoinTemp(dir, "Portable");
+        }
     }
     logf("GetAppDataDirTemp(): '%s'%s\n", dir, isPortable ? " (portable)" : "(installed)");
     SetAppDataDir(dir);

@@ -18,6 +18,13 @@ static void box(G& g,float x,float y,float w,float h,float r,C c,C edge=C(0,0,0,
     gp::SolidBrush b(c); g.FillPath(&b,&p);
     if(edge.GetA()){gp::Pen pen(edge,1.f);g.DrawPath(&pen,&p);}
 }
+static void chevron(G& g,float x,float y,C color,float weight){
+    gp::Pen pen(color,weight);
+    pen.SetLineJoin(gp::LineJoinRound);
+    pen.SetLineCap(gp::LineCapRound,gp::LineCapRound,gp::DashCapRound);
+    P points[]={{x-2,y-4},{x+2,y},{x-2,y+4}};
+    g.DrawLines(&pen,points,3);
+}
 // Cache the actual font objects, not just the family names. Only used on the UI thread.
 struct Face {
     gp::Font* font=nullptr;

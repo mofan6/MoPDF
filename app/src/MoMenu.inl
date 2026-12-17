@@ -2,8 +2,9 @@
 namespace Mo {
 static int menuIcon(int cmd,int group){
     if(group>=0){
+        if(cmd==CmdFileAssociations)return 0xe71b;
         const int ic[]={0xe8a5,0xe7b3,0xe774,0xe71e,0xe8b3,0xe734,0xe713,0xe897};
-        return ic[group%8];
+        return ic[std::min(group,7)];
     }
     if(cmd>=CmdCreateAnnotFirst&&cmd<=CmdCreateAnnotLast)return annotationGlyph(cmd);
     switch(cmd){
@@ -65,6 +66,7 @@ struct MenuEntry{
     int mixed=-1;
     std::wstring name,hint;int cmd=0,icon=0;
     HMENU sub=nullptr;bool disabled=false,checked=false,divider=false;float y=0,height=0;wchar_t key=0;
+    bool hasArrow=false;
 };
 struct MenuPath{HMENU menu;std::wstring title;};
 // A short transition between menu levels. The real HWND already has the new
@@ -183,6 +185,7 @@ struct Flyout {
             item.fMask=MIIM_FTYPE|MIIM_ID|MIIM_STRING|MIIM_SUBMENU|MIIM_STATE;item.dwTypeData=value;item.cch=2047;
             if(!GetMenuItemInfoW(menu,i,TRUE,&item))continue;
             MenuEntry e;e.cmd=(int)item.wID;e.sub=item.hSubMenu;e.divider=(item.fType&MFT_SEPARATOR)!=0;
+            e.hasArrow=e.sub||(root&&e.cmd==CmdFileAssociations);
             e.checked=item.fState&MFS_CHECKED;e.disabled=(item.fState&MFS_DISABLED)||e.divider;
             if(mode==5){
                 switch(e.cmd){
@@ -282,7 +285,7 @@ struct Flyout {
         switch(code){
             case VK_ESCAPE:case VK_LEFT:case VK_BACK:back();break;
             case VK_RETURN:case VK_SPACE:activate(hot,true);break;
-            case VK_RIGHT:if(hot>=0&&entries[hot].sub)activate(hot,true);break;
+            case VK_RIGHT:if(hot>=0&&entries[hot].hasArrow)activate(hot,true);break;
             case VK_UP:case VK_DOWN:case VK_HOME:case VK_END:{
                 int n=(int)entries.size(),step=(code==VK_UP||code==VK_END)?-1:1;
                 int k=hot;if(code==VK_HOME||code==VK_END||k<0)k=step<0?0:-1;
@@ -312,7 +315,7 @@ struct Flyout {
             }else if(e.checked||e.icon)symbol(g,e.checked?0xe73e:e.icon,26,mid,14,e.checked||on?violet():e.disabled?low(125):low());
             else box(g,24,mid-2,4,4,2,on?violet():low(90));
             float tail=swatch||option?43.f:20.f;
-            if(e.sub)tail=42;
+            if(e.hasArrow)tail=42;
             else if(!e.hint.empty()){
                 float tw=std::min(W*.4f,13+7.f*(float)e.hint.size());tail=tw+24;
                 box(g,W-tw-16,mid-10,tw,20,6,ink(colors().fg,14),rule());
@@ -405,13 +408,10 @@ struct Flyout {
             if(e.divider||e.y+e.height<offset||e.y>offset+view)continue;
             float t=e.tint.val();
             if(rows)mixRow(e,width,height,px(256*t),root);
-            if(e.sub){
+            if(e.hasArrow){
                 float cx=W-25+3.5f*t,cy=e.y+e.height*.5f;
                 C color=ink(blend(colors().low,colors().accent,px(255*t)),e.disabled?130:255);
-                gp::Pen pen(color,.9f+.25f*t);
-                pen.SetLineJoin(gp::LineJoinRound);pen.SetLineCap(gp::LineCapRound,gp::LineCapRound,gp::DashCapRound);
-                P arrow[]={{cx-2,cy-4},{cx+2,cy},{cx-2,cy+4}};
-                g.DrawLines(&pen,arrow,3);
+                chevron(g,cx,cy,color,.9f+.25f*t);
             }
         }
         if(rows){
@@ -498,7 +498,7 @@ static int runFlyout(MainWindow* win,HWND owner,HMENU menu,int x,int y,int mode,
     f.slide.end(f.h);
     if(GetCapture()==f.h)ReleaseCapture();
     if(IsWindow(f.h)){
-        if(mode!=3&&(f.answer==CmdOptions||f.answer==CmdCommandPalette||f.answer==CmdZoomCustom)){
+        if(mode!=3&&(f.answer==CmdOptions||f.answer==CmdCommandPalette||f.answer==CmdZoomCustom||f.answer==CmdFileAssociations)){
             fromButton(owner,ClientRect(f.h).dx/f.s-22,32,8);
             if(auto d=depthOf(owner))d->holdUntil=nowMs()+750;
         }

@@ -682,6 +682,10 @@ static MenuDef menuDefMenubar[] = {
         (UINT_PTR)menuDefSettings,
     },
     {
+        "File associations",
+        CmdFileAssociations,
+    },
+    {
         _TRN("&Help"),
         (UINT_PTR)menuDefHelp,
     },
@@ -1297,6 +1301,9 @@ again3:
 std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, int cmdId) {
     bool remove = false;
     bool disable = false;
+    if (cmdId == CmdFileAssociations) {
+        return {gPluginMode || !HasPermission(Perm::RegistryAccess | Perm::DiskAccess), false};
+    }
     if (!HasPermission(Perm::InternetAccess)) {
         remove |= cmdIdInList(removeIfNoInternetPerms);
     }
@@ -1414,7 +1421,9 @@ HMENU BuildMenuFromDef(MenuDef* menuDef, HMENU menu, BuildMenuCtx* ctx) {
         bool noTranslate = isDebugMenu || cmdIdInList(menusNoTranslate);
         noTranslate |= (subMenuDef == menuDefDebug);
         const char* title = md.title;
-        if (!noTranslate) {
+        if (cmdId == CmdFileAssociations) {
+            title = Mo::local("File associations", "关联", "File associations");
+        } else if (!noTranslate) {
             title = trans::GetTranslation(md.title);
         }
 

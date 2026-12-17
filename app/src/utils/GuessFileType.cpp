@@ -61,6 +61,7 @@ Kind kindFileAvif = "fileAvif";
     V(".xml", kindFileTxt)        \
     V(".log", kindFileTxt)        \
     V("file_id.diz", kindFileTxt) \
+    V(".diz", kindFileTxt)        \
     V("read.me", kindFileTxt)     \
     V(".nfo", kindFileTxt)        \
     V(".tcr", kindFileTxt)        \
@@ -83,10 +84,12 @@ Kind kindFileAvif = "fileAvif";
     V(".png", kindFilePng)        \
     V(".jpg", kindFileJpeg)       \
     V(".jpeg", kindFileJpeg)      \
+    V(".jfif", kindFileJpeg)      \
     V(".gif", kindFileGif)        \
     V(".tif", kindFileTiff)       \
     V(".tiff", kindFileTiff)      \
     V(".bmp", kindFileBmp)        \
+    V(".dib", kindFileBmp)        \
     V(".tga", kindFileTga)        \
     V(".jxr", kindFileJxr)        \
     V(".hdp", kindFileHdp)        \
@@ -98,12 +101,14 @@ Kind kindFileAvif = "fileAvif";
     V(".azw", kindFileMobi)       \
     V(".azw1", kindFileMobi)      \
     V(".azw3", kindFileMobi)      \
+    V(".azw4", kindFileMobi)      \
     V(".pdb", kindFilePalmDoc)    \
     V(".html", kindFileHTML)      \
     V(".htm", kindFileHTML)       \
     V(".xhtml", kindFileHTML)     \
     V(".svg", kindFileSvg)        \
     V(".djvu", kindFileDjVu)      \
+    V(".djv", kindFileDjVu)       \
     V(".jp2", kindFileJp2)        \
     V(".j2k", kindFileJp2)        \
     V(".jpx", kindFileJp2)        \
@@ -114,6 +119,7 @@ Kind kindFileAvif = "fileAvif";
     V(".rar", kindFileRar)        \
     V(".7z", kindFile7Z)          \
     V(".heic", kindFileHeic)      \
+    V(".heif", kindFileHeic)      \
     V(".avif", kindFileAvif)      \
     V(".tar", kindFileTar)
 

@@ -1207,6 +1207,7 @@
     <ClCompile Include="..\src\StressTesting.cpp" />
     <ClCompile Include="..\src\MoPDFConfig.cpp" />
     <ClCompile Include="..\src\MoPDFDialogs.cpp" />
+    <ClCompile Include="..\src\MoAssociations.cpp" />
     <ClCompile Include="..\src\MoPDF.cpp" />
     <ClCompile Include="..\src\MoPDFProperties.cpp" />
     <ClCompile Include="..\src\MoPDFStartup.cpp" />

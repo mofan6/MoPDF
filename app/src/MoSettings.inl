@@ -220,30 +220,35 @@ static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
     }
     return DefWindowProcW(h,m,w,l);
 }
-void settings(MainWindow* win){
-    if(preferences){
-        if(GetWindow(preferences,GW_OWNER)==win->hwndFrame){SetForegroundWindow(preferences);return;}
-        DestroyWindow(preferences);
+// Shared lifetime, monitor sizing and glass treatment for owned preference sheets.
+template<class Sheet> static HWND showPreferenceSheet(HWND& current,HWND owner,const wchar_t* cls,
+        const wchar_t* title,WNDPROC proc,Sheet* sheet){
+    if(current){
+        if(GetWindow(current,GW_OWNER)==owner){delete sheet;SetForegroundWindow(current);return nullptr;}
+        DestroyWindow(current);
     }
-    HWND owner=win->hwndFrame;
     WNDCLASSEXW wc{sizeof(wc)};wc.hInstance=GetModuleHandleW(nullptr);
-    wc.lpfnWndProc=settingsProc;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=L"MoPDF.Settings";
+    wc.lpfnWndProc=proc;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=cls;
     RegisterClassExW(&wc);
     MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&mi);
     auto work=mi.rcWork;auto b=WindowRect(owner);
-    float ratio=std::min(scale(owner),std::min((work.right-work.left-32)/Appearance::W,(work.bottom-work.top-32)/Appearance::H));
-    int width=px(Appearance::W*ratio),height=px(Appearance::H*ratio);
+    float ratio=std::min(scale(owner),std::min((work.right-work.left-32)/Sheet::W,(work.bottom-work.top-32)/Sheet::H));
+    int width=px(Sheet::W*ratio),height=px(Sheet::H*ratio);
     int x=std::clamp(b.x+(b.dx-width)/2,(int)work.left+8,(int)work.right-width-8);
     int y=std::clamp(b.y+(b.dy-height)/2,(int)work.top+8,(int)work.bottom-height-8);
-    auto a=new Appearance;a->win=win;
-    HWND h=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_LAYERED,wc.lpszClassName,ui("&Settings","MoPDF 设置","MoPDF Settings"),
-        WS_POPUP,x,y,width,height,owner,nullptr,wc.hInstance,a);
-    if(!h)return;
-    preferences=h;
-    a->scroll.move(gGlobalPrefs->smoothScroll?1.f:0.f,true);
-    a->restore.move(gGlobalPrefs->restoreSession?1.f:0.f,true);
+    HWND h=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_LAYERED,cls,title,WS_POPUP,x,y,width,height,owner,nullptr,wc.hInstance,sheet);
+    if(!h)return nullptr;
+    current=h;
     mountGlass(h,owner,16,ratio);
     ShowWindow(h,SW_SHOW);UpdateWindow(h);SetFocus(h);
-    SetTimer(h,pulse+17,22,nullptr);
+    return h;
+}
+void settings(MainWindow* win){
+    auto a=new Appearance;a->win=win;
+    a->scroll.move(gGlobalPrefs->smoothScroll?1.f:0.f,true);
+    a->restore.move(gGlobalPrefs->restoreSession?1.f:0.f,true);
+    HWND h=showPreferenceSheet(preferences,win->hwndFrame,L"MoPDF.Settings",
+        ui("&Settings","MoPDF 设置","MoPDF Settings"),settingsProc,a);
+    if(h)SetTimer(h,pulse+17,22,nullptr);
 }
 }

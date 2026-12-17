@@ -4,6 +4,7 @@
 #include "utils/BaseUtil.h"
 #include "LegacyInterop.h"
 #include "MoSurface.h"
+#include "MoAssociations.h"
 #include "utils/ScopedWin.h"
 #include "utils/WinDynCalls.h"
 #include "utils/CmdLineArgsIter.h"
@@ -2028,7 +2029,7 @@ static void RunIFilterPipeServer(const char* pipeName) {
     logf("RunIFilterPipeServer: done, status=%d\n", status);
 }
 
-int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
+int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPSTR args, _In_ int) {
     RememberMainUIThreadId();
     int exitCode = 1; // by default it's error
     int nWithDde = 0;
@@ -2054,6 +2055,15 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPSTR, _
     // that are not mounted (e.g. a: drive without floppy or cd rom drive
     // without a cd).
     SetErrorMode(SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS);
+
+    // Only an exact, standalone maintenance command may change associations.
+    // Run before creating the UI, loading user preferences or checking for updates.
+    if (Mo::Assoc::isMaintenance(args)) {
+        InitializePolicies(false);
+        if (!HasPermission(Perm::RegistryAccess | Perm::DiskAccess)) return ERROR_ACCESS_DENIED;
+        ScopedOle shell;
+        return (int)Mo::Assoc::maintain(args);
+    }
 
     srand((unsigned int)time(nullptr));
 

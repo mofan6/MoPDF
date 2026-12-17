@@ -457,6 +457,7 @@ namespace Mo {static Surface* retainedFrame(HWND);}
 #include "MoSidebarDrag.inl"
 #include "MoGlass.inl"
 #include "MoSettings.inl"
+#include "MoAssociationPanel.inl"
 
 #include "MoType.inl"
 #include "MoFrames.inl"

@@ -92,6 +92,10 @@ IDI_MOPDF          ICON "..\\gfx\\MoPDF.ico"
 3                       ICON "..\\gfx\\gfxalt\\epub-32bit.ico"
 4                       ICON "..\\gfx\\gfxalt\\cbx-32bit.ico"
 
+#define MO_FORMAT(number, category, ext, accent, filename) number ICON filename
+#include "MoFileTypes.inc"
+#undef MO_FORMAT
+
 /////////////////////////////////////////////////////////////////////////////
 
 IDB_RELOADING_CUE       BITMAP                  "reloading.bmp"

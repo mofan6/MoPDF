@@ -11,6 +11,7 @@
 #include "utils/BaseUtil.h"
 #include "LegacyInterop.h"
 #include "MoSurface.h"
+#include "MoAssociations.h"
 #include <algorithm>
 #include "utils/StrFormat.h"
 #include "utils/ScopedWin.h"
@@ -3446,17 +3447,17 @@ static TempWStr GetFileFilterTemp() {
     } fileFormats[] = {
         {_TRA("PDF documents"), "*.pdf", true},
         {_TRA("XPS documents"), "*.xps;*.oxps", true},
-        {_TRA("DjVu documents"), "*.djvu", true},
-        {_TRA("Postscript documents"), "*.ps;*.eps", IsEnginePsAvailable()},
+        {_TRA("DjVu documents"), "*.djvu;*.djv", true},
+        {_TRA("Postscript documents"), "*.ps;*.eps;*.ps.gz", IsEnginePsAvailable()},
         {_TRA("Comic books"), "*.cbz;*.cbr;*.cb7;*.cbt", true},
         {_TRA("CHM documents"), "*.chm", true},
         {_TRA("SVG documents"), "*.svg", true},
         {_TRA("EPUB ebooks"), "*.epub", true},
-        {_TRA("Mobi documents"), "*.mobi", true},
-        {_TRA("FictionBook documents"), "*.fb2;*.fb2z;*.zfb2;*.fb2.zip", true},
+        {_TRA("Mobi documents"), "*.mobi;*.azw;*.azw1;*.azw3;*.azw4", true},
+        {_TRA("FictionBook documents"), "*.fb2;*.fb2z;*.fbz;*.zfb2;*.fb2.zip", true},
         {_TRA("PalmDoc documents"), "*.pdb;*.prc", true},
-        {_TRA("Images"), "*.bmp;*.dib;*.gif;*.jpg;*.jpeg;*.jxr;*.png;*.tga;*.tif;*.tiff;*.webp;*.heic;*.avif", true},
-        {_TRA("Text documents"), "*.txt;*.log;*.nfo;file_id.diz;read.me;*.tcr", true},
+        {_TRA("Images"), "*.bmp;*.dib;*.gif;*.jpg;*.jpeg;*.jfif;*.jxr;*.wdp;*.hdp;*.png;*.tga;*.tif;*.tiff;*.webp;*.heic;*.heif;*.avif;*.jp2;*.j2k;*.jpx;*.jpf;*.jpm;*.j2c", true},
+        {_TRA("Text documents"), "*.txt;*.log;*.nfo;*.diz;read.me;*.tcr;*.htm;*.html;*.xhtml;*.xml;*.json;*.js", true},
     };
     // Prepare the file filters (use \1 instead of \0 so that the
     // double-zero terminated string isn't cut by the string handling
@@ -5487,6 +5488,10 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdCopyFilePath:
             CopyFilePath(tab);
+            break;
+
+        case CmdFileAssociations:
+            if (!gPluginMode && HasPermission(Perm::RegistryAccess | Perm::DiskAccess)) Mo::fileAssociations(win);
             break;
 
         case CmdCommandPalette:
