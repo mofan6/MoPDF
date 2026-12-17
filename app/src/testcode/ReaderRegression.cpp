@@ -197,6 +197,60 @@ static void TestSaveCopies() {
     SafeEngineRelease(&engine);
 }
 
+static void TestEraser() {
+    auto engine = CreateEngineMupdfFromData(ByteSlice(sample), "erase.pdf", nullptr);
+    CHECK(engine);
+    auto draw = [&](AnnotationType type, PointF start, PointF end, bool arrow = false) {
+        AnnotCreateArgs args{type};
+        args.endPoint = &end;
+        args.borderWidth = 3;
+        args.arrow = arrow;
+        return EngineMupdfCreateAnnotation(engine, 1, start, &args);
+    };
+    auto arrow = draw(AnnotationType::Line, {5, 18}, {95, 18}, true);
+    auto line = draw(AnnotationType::Line, {5, 80}, {41, 96});
+    auto box = draw(AnnotationType::Square, {45, 70}, {5, 36});
+    auto oval = draw(AnnotationType::Circle, {55, 40}, {95, 66});
+    AnnotCreateArgs args{AnnotationType::Text};
+    auto note = EngineMupdfCreateAnnotation(engine, 1, {65, 76}, &args);
+    CHECK(arrow && line && box && oval && note);
+    CHECK(SetContents(note, "Keep this on undo"));
+    auto hit = [&](float x, float y) { return FindErasableAnnotation(engine, 1, {x, y}, 1.f); };
+    CHECK(hit(50, 18) == arrow);
+    CHECK(hit(73, 29) == arrow && hit(73, 7) == arrow); // both wings, away from the shaft
+    CHECK(!hit(30, 28) && !hit(8, 94));
+    CHECK(hit(23, 88) == line);
+    CHECK(hit(5, 55) == box && hit(25, 72) == box && !hit(25, 53));
+    CHECK(hit(75, 40) == oval && hit(91, 60.8f) == oval);
+    CHECK(!hit(56, 41) && !hit(75, 53)); // empty corner and unfilled centre
+    CHECK(hit(73, 84) == note);
+    CHECK(FindMovableAnnotation(engine, 1, {25, 53}, 1.f) == box);
+    SetOpacity(box, 0);
+    CHECK(!hit(5, 55));
+    SetOpacity(box, 255);
+    SetBorderWidth(arrow, 5);
+    CHECK(hit(56, 38) == arrow); // outside the old arrowhead's cached bounds
+    SetBorderWidth(arrow, 3);
+    CHECK(SetInteriorColor(oval, 0xff335577) && hit(75, 53) == oval && !hit(56, 41));
+    CHECK(SetInteriorColor(oval, 0) && !hit(75, 53));
+
+    // One sweep, one undo. Restoring a note must bring its contents back too.
+    auto batch = NextAnnotationBatch(engine);
+    for (auto mark : {hit(73, 29), hit(23, 88), hit(5, 55), hit(75, 40), hit(73, 84)})
+        CHECK(DeleteAnnotation(mark, batch));
+    Vec<Annotation*> marks;
+    EngineMupdfGetAnnotations(engine, marks);
+    CHECK(marks.empty());
+    CHECK(ReplayAnnotation(engine, false));
+    EngineMupdfGetAnnotations(engine, marks);
+    CHECK(marks.Size() == 5 && hit(73, 84) == note && str::Eq(Contents(note), "Keep this on undo"));
+    CHECK(hit(73, 7) == arrow && hit(23, 88) == line && hit(5, 55) == box && hit(75, 40) == oval);
+    CHECK(ReplayAnnotation(engine, true));
+    EngineMupdfGetAnnotations(engine, marks);
+    CHECK(marks.empty() && !hit(73, 84));
+    SafeEngineRelease(&engine);
+}
+
 static void TestAnnotations(EngineBase* engine) {
     AnnotCreateArgs args{};
     args.annotType = AnnotationType::Square;
@@ -234,6 +288,7 @@ static void TestAnnotations(EngineBase* engine) {
     args.strokeSize = 3;
     auto ink = EngineMupdfCreateAnnotation(engine, 1, stroke[0], &args);
     CHECK(ink);
+    CHECK(FindErasableAnnotation(engine, 1, {25, 7.5f}, 1.f) == ink);
     auto before = GetBounds(ink);
     SetRect(ink, RectF(before.x + 5, before.y + 5, before.dx + 12, before.dy));
     CHECK(GetBounds(ink).dx > before.dx);
@@ -245,6 +300,7 @@ static void TestAnnotations(EngineBase* engine) {
     args.selection = &selected;
     auto mark = EngineMupdfCreateAnnotation(engine, 1, PointF(10, 50), &args);
     CHECK(mark);
+    CHECK(FindErasableAnnotation(engine, 1, {50, 56}, 1.f) == mark);
     Vec<RectF> middle;
     middle.Append(RectF(40, 50, 20, 14));
     CHECK(ClearPageTextMarkup(engine, 1, middle, NextAnnotationBatch(engine)));
@@ -258,9 +314,11 @@ static void TestAnnotations(EngineBase* engine) {
 int main() {
     ScopedCom com;
     GlobalPrefs prefs{};
+    prefs.annotations.textIconType = (char*)"Note";
     gGlobalPrefs = &prefs;
     TestCancellation();
     TestSaveCopies();
+    TestEraser();
     auto engine = CreateEngineMupdfFromData(ByteSlice(sample), "sample.pdf", nullptr);
     CHECK(engine && engine->PageCount() == 1);
     TestSearch(engine);

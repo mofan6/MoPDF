@@ -261,7 +261,7 @@ struct Dock {
                 if(slots>=5)add(markerOptions,0xe70d,ui("Highlight color","荧光笔颜色与粗细","Highlighter options"),width*.5f);
                 if(slots>=3)add(penCell,0xe70f,ui("Draw","绘制","Draw"),slots==11?2*width:width);
                 if(slots>=5)add(penOptions,0xe70d,ui("Pen color","画笔颜色与粗细","Pen options"),width*.5f);
-                if(slots>=7)add(eraserCell,0xe75c,ui("Eraser","橡皮擦 · 擦除笔迹和高亮","Erase ink and highlights"),width);
+                if(slots>=7)add(eraserCell,0xe75c,ui("Eraser","橡皮擦 · 笔迹、高亮、图形和便笺","Erase ink, highlights, shapes and notes"),width);
                 if(slots>=8)add(writeCell,0xe8d2,ui("&Free Text","添加文字","Add text"),width);
                 if(slots>=10)add(shapeCell,0xe7a8,ui("Shapes","图形与便笺","Shapes and notes"),width);
                 if(slots>=9)add(libraryCell,0xe8fd,ui("Annotations","管理标注","Manage annotations"),width);

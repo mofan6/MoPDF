@@ -131,6 +131,10 @@ static bool ChangeAnnotation(Annotation* a, MarkField field, Change change) {
         fz_catch(ctx) { fz_report_error(ctx); return false; }
         if (!changed) return false;
         RefreshAnnotationAppearance(ctx, a->pdfannot);
+        // The broad phase of hit testing uses the cached display bounds.
+        if (field == MarkField::Width || field == MarkField::StartStyle ||
+            field == MarkField::EndStyle || field == MarkField::Icon)
+            GetBounds(a);
     }
     // Notify after releasing ctxAccess to preserve lock order with pagesAccess.
     MarkNotificationAsModified(e, a);
@@ -339,25 +343,74 @@ bool ClearPageTextMarkup(EngineBase* engine, int pageNo, const Vec<RectF>& lines
     return changed;
 }
 
-// Share stroke hit testing between the hand and eraser, without making
-// shapes erasable or letting a text highlight intercept a drawing.
+// The hand can grab a shape anywhere in its frame. An eraser has to
+// touch the outline or a painted interior, including on a resized shape.
+static bool EraserHitsShape(fz_context* ctx, Annotation* a, PointF p, float radius) {
+    auto mark = a->pdfannot;
+    auto rect = pdf_annot_rect(ctx, mark); // centre of the stroke, excluding PDF /RD padding
+    float half = pdf_annot_border_width(ctx, mark) * .5f;
+    float x = fabsf(p.x - (rect.x0 + rect.x1) * .5f);
+    float y = fabsf(p.y - (rect.y0 + rect.y1) * .5f);
+    float rx = (rect.x1 - rect.x0) * .5f, ry = (rect.y1 - rect.y0) * .5f;
+    auto inside = [&](float pad) {
+        float w = rx + pad, h = ry + pad;
+        if (w <= 0 || h <= 0 || x > w || y > h) return false;
+        if (a->type == AnnotationType::Square) return true;
+        float u = x / w, v = y / h;
+        return u*u + v*v <= 1;
+    };
+    float reach = radius + half;
+    if (!inside(reach)) return false;
+    if (!inside(-reach)) return true;
+    float color[4]{};
+    int channels = 0;
+    pdf_annot_interior_color(ctx, mark, &channels, color);
+    return channels > 0;
+}
+
 static bool HitsMark(fz_context* ctx, Annotation* a, PointF p, float radius, bool move) {
     auto mark = a->pdfannot;
     if (!mark || (move && !AnnotationCanBeMoved(a->type))) return false;
     int flags = pdf_annot_flags(ctx, mark);
     if (flags & (hiddenMark | protectedMark)) return false;
+    if (!move && pdf_annot_opacity(ctx, mark) <= 0) return false;
     auto nearSegment = [&](fz_point start, fz_point end, float r) {
         float dx=end.x-start.x,dy=end.y-start.y;
         float t=std::clamp(((p.x-start.x)*dx+(p.y-start.y)*dy)/std::max(.00001f,dx*dx+dy*dy),0.f,1.f);
         float x=start.x+t*dx-p.x,y=start.y+t*dy-p.y;
         return x*x+y*y <= r*r;
     };
-    if (move && a->type == AnnotationType::Line) {
+    if (a->type == AnnotationType::Line) {
         fz_point start{}, end{};
         pdf_annot_line(ctx, mark, &start, &end);
-        return nearSegment(start, end, radius + pdf_annot_border_width(ctx, mark) * .5f);
+        float width = pdf_annot_border_width(ctx, mark);
+        float reach = radius + width * .5f;
+        if (nearSegment(start, end, reach)) return true;
+        pdf_line_ending first, last;
+        pdf_annot_line_ending_styles(ctx, mark, &first, &last);
+        auto hitsHead = [&](fz_point tip, fz_point other, pdf_line_ending style) {
+            bool reverse = style == PDF_ANNOT_LE_R_OPEN_ARROW || style == PDF_ANNOT_LE_R_CLOSED_ARROW;
+            bool closed = style == PDF_ANNOT_LE_CLOSED_ARROW || style == PDF_ANNOT_LE_R_CLOSED_ARROW;
+            if (!reverse && !closed && style != PDF_ANNOT_LE_OPEN_ARROW) return false;
+            float dx = other.x - tip.x, dy = other.y - tip.y;
+            float length = hypotf(dx, dy);
+            if (length == 0) return false;
+            // Match MuPDF's pdf_write_arrow_appearance, including thick arrowheads.
+            float k = (reverse ? -1.f : 1.f) * std::max(1.f, width) / length;
+            dx *= k;
+            dy *= k;
+            fz_point base{tip.x + 8.8f*dx, tip.y + 8.8f*dy};
+            fz_point left{base.x - 4.5f*dy, base.y + 4.5f*dx};
+            fz_point right{base.x + 4.5f*dy, base.y - 4.5f*dx};
+            return nearSegment(tip, left, reach) || nearSegment(tip, right, reach) ||
+                   (closed && nearSegment(left, right, reach));
+        };
+        return hitsHead(start, end, first) || hitsHead(end, start, last);
     }
     if (move && a->type != AnnotationType::Ink) return true;
+    if (a->type == AnnotationType::Text) return true; // already inside the note icon's display bounds
+    if (a->type == AnnotationType::Square || a->type == AnnotationType::Circle)
+        return EraserHitsShape(ctx, a, p, radius);
     if (a->type == AnnotationType::Ink) {
         float r = radius + pdf_annot_border_width(ctx, mark) * .5f;
         int n = pdf_annot_ink_list_count(ctx, mark);
@@ -381,9 +434,8 @@ static bool HitsMark(fz_context* ctx, Annotation* a, PointF p, float radius, boo
 
 static Annotation* FindMark(EngineBase* engine,int pageNo,PointF pos,float radius,bool move) {
     auto e=AsEngineMupdf(engine);
-    // A double-click is a one-shot input. A busy renderer after undo must
-    // not turn that click into a page drag. Eraser samples can still skip.
-    auto pi=move?e->GetFzPageInfo(pageNo,true):e->GetFzPageInfoCanFail(pageNo);
+    // Both tools accept a single click. Do not lose it to a renderer busy after undo.
+    auto pi=e->GetFzPageInfo(pageNo,true);
     if(!pi)return nullptr;
     auto ctx=e->Ctx();
     ScopedCritSec guard(e->ctxAccess);

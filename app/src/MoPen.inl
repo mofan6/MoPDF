@@ -327,6 +327,8 @@ static void choosePen(MainWindow* win,int cmd,POINT pt){
 
 static void eraseAlong(WindowTab* tab,Point to){
     auto& t=tab->tools;
+    // Mouse-up at the same spot must not erase the mark underneath a single click.
+    if(t.eraseBatch&&to.x==t.last.x&&to.y==t.last.y)return;
     auto dm=tab->AsFixed();
     auto engine=tab->GetEngine();
     if(!t.eraseBatch)t.eraseBatch=NextAnnotationBatch(engine);
