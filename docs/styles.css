@@ -188,8 +188,37 @@ summary:focus-visible,
   width: calc(30px - var(--header-progress) * 3px);
   height: calc(30px - var(--header-progress) * 3px);
 }
+.reading-preview {
+  position: relative;
+  display: block;
+  max-width: 1020px;
+  margin-top: 42px;
+  text-align: center;
+  border-radius: clamp(8px, 1.4vw, 17px);
+  cursor: zoom-in;
+}
 .preview-surface {
-  transform-origin: 50% 50%;
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: inherit;
+  box-shadow: 0 0 0 1px #eeeaff1a, 0 20px 65px #07061352;
+}
+.reading-preview .text-link {
+  position: relative;
+  margin-top: 16px;
+  font-size: 12px;
+  color: #bcb6ce;
+}
+.reading-preview:hover .text-link {
+  color: #e2dbf6;
+}
+.reading-preview:focus-visible {
+  outline: none;
+}
+.reading-preview:focus-visible .preview-surface {
+  outline: 2px solid #cbb9fa;
+  outline-offset: 4px;
 }
 .brand {
   display: inline-flex;
@@ -272,10 +301,11 @@ summary:focus-visible,
   inset: 0;
   overflow: hidden;
   background: radial-gradient(
-    ellipse at 80% 18%,
-    #ac8279 0%,
-    #654b86 35%,
-    #0c0912 75%
+    ellipse at 78% 12%,
+    #8585bc 0%,
+    #584679 34%,
+    #211937 59%,
+    #100d1d 78%
   );
   mask-image: linear-gradient(#000 0%, #000000eb 9%, transparent 100%);
 }
@@ -401,41 +431,11 @@ h1 > span {
 .text-link:hover .icon {
   transform: translateX(3px);
 }
-.demo-jump {
-  font-size: 12px;
-  color: #d1ccd9;
-}
 .system-note {
   color: #aa9db7;
   font-size: 10px;
   margin-top: 16px;
   letter-spacing: 0.3px;
-}
-.demo-wrap {
-  max-width: 1020px;
-  position: relative;
-  z-index: 1;
-
-}
-.demo-caption {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 15px;
-  padding: 15px 3px 0;
-  font-size: 10px;
-  color: #9788a2;
-}
-.demo-caption > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-.caption-dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #9d87ce;
 }
 .quiet-button {
   display: inline-flex;
@@ -1000,11 +1000,6 @@ h3 {
 .footer-bottom a:hover {
   color: #c7acdc;
 }
-.footer-note {
-  font-size: 8px;
-  color: #9a85aa;
-  margin-top: 18px;
-}
 
 /* Native dialogs retain keyboard handling and focus management. */
 dialog {
@@ -1226,8 +1221,8 @@ dialog::backdrop {
   .hero {
     padding-top: 131px;
   }
-  .hero-atmosphere {
-    height: 940px;
+  .reading-preview {
+    margin-top: 32px;
   }
   .hero-description {
     font-size: 12px;
@@ -1246,19 +1241,6 @@ dialog::backdrop {
   #download-toggle {
     padding-left: 11px;
     padding-right: 12px;
-  }
-  .demo-jump {
-    font-size: 11px;
-    gap: 4px;
-  }
-  .demo-caption {
-    padding-top: 14px;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 9px;
-  }
-  .demo-caption .quiet-button {
-    font-size: 9px;
   }
   .section {
     padding-top: 95px;
@@ -1418,10 +1400,6 @@ dialog::backdrop {
     flex-wrap: wrap;
     justify-content: flex-end;
   }
-  .footer-note {
-    font-size: 8px;
-    line-height: 1.8;
-  }
   dialog {
     padding: 18px;
     border-radius: 13px;
@@ -1456,9 +1434,6 @@ dialog::backdrop {
   }
   .hero-actions {
     gap: 14px;
-  }
-  .demo-jump {
-    font-size: 10px;
   }
   .header-github {
     display: none;
@@ -1552,26 +1527,6 @@ h1 {
   font-size: 10px;
   color: #a2aaba;
 }
-.demo-wrap {
-  margin-top: 32px;
-}
-.hero-copy > .demo-jump {
-  margin-top: 10px;
-}
-.hero-copy > .demo-jump .icon {
-  transform: rotate(90deg);
-}
-.hero-copy > .demo-jump:hover .icon {
-  transform: translateY(3px) rotate(90deg);
-}
-.app-window {
-  view-transition-name: mopdf-app;
-  background: #101014ed;
-  border-color: #ffffff17;
-  border-radius: 17px;
-  box-shadow: 0 24px 80px #0003;
-  backdrop-filter: blur(35px);
-}
 .feature-card {
   border-color: #ffffff0f;
   border-radius: 16px;
@@ -1613,11 +1568,10 @@ h1 {
   animation: hero-resolve 0.8s 0.15s ease-out backwards;
 }
 .hero-actions,
-.system-note,
-.hero-copy > .demo-jump {
+.system-note {
   animation: hero-resolve 0.7s 0.3s ease-out backwards;
 }
-.demo-wrap {
+.reading-preview {
   animation: preview-resolve 0.8s 0.4s ease-out backwards;
 }
 .js-motion:not(:has(.motion-paused)) .reveal {
@@ -1634,20 +1588,6 @@ h1 {
 .download-menu {
   transform-origin: top center;
   animation: download-resolve 0.18s cubic-bezier(0.2, 0.65, 0.35, 1);
-}
-::view-transition-group(mopdf-app),
-::view-transition-old(mopdf-app),
-::view-transition-new(mopdf-app),
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-}
-::view-transition-new(mopdf-app) {
-  mix-blend-mode: normal;
-}
-.theme-revealing,
-.theme-revealing * {
-  transition: none !important;
 }
 @keyframes hero-resolve {
   from {
@@ -1695,9 +1635,6 @@ h1 {
   }
   h1 {
     font-size: clamp(27px, 5.6vw, 36px);
-  }
-  .app-window {
-    border-radius: 13px;
   }
 }
 .card-pause {

@@ -15,10 +15,10 @@
     <link rel="canonical" href="https://mofan6.github.io/MoPDF/" />
     <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
     <link rel="preload" href="assets/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="styles.css" />
-    <link rel="stylesheet" href="reader.css" />
-    <script src="app.js" defer></script>
-    <script src="visuals.js" defer></script>
+    <link rel="stylesheet" href="styles.css?v=wisteria" />
+    <link rel="stylesheet" href="reader.css?v=wisteria" />
+    <script src="app.js?v=wisteria" defer></script>
+    <script src="visuals.js?v=wisteria" defer></script>
     <script src="convergence.js" defer></script>
   </head>
   <body>
@@ -102,10 +102,7 @@
       <symbol id="i-undo" viewBox="0 0 24 24">
         <path d="M4 4v7h7M4 11l4-4a7.4 7.4 0 1 1 6 13" />
       </symbol>
-      <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
-      <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
-      <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
       <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6c-4-2.4-7-2.2-10-1v14c3-1.2 6-1.4 10 1 4-2.4 7-2.2 10-1V5c-3-1.2-6-1.4-10 1v14"/></symbol>
       <symbol id="i-note" viewBox="0 0 24 24"><path d="M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v11l-5 5H5a2 2 0 0 1-2-2zM16 21v-5h5M7 8h10M7 12h7"/></symbol>
       <defs>
@@ -215,69 +212,14 @@
             </div>
           </div>
           <p class="system-note">Windows x64<span id="primary-size"></span> <a href="#download" data-en="All downloads">全部版本</a></p>
-          <a class="text-link demo-jump" href="#demo"><span data-en="Try the demo">先体验一下</span><svg aria-hidden="true" class="icon"><use href="#i-arrow"/></svg></a>
         </div>
-        <div class="demo-wrap container" id="demo">
-          <div class="preview-surface">
-            <section class="app-window" data-demo-theme="dark" aria-label="交互式阅读演示" data-label="Interactive reading demo" hidden>
-              <div class="app-titlebar">
-                <img src="assets/icon.svg" width="19" height="19" alt="" />
-                <span class="doc-tab"><svg aria-hidden="true" class="icon"><use href="#i-file"/></svg><span data-en="Mountain journal.pdf">山行手记.pdf</span></span>
-                <small data-en="Interactive demo">交互演示</small>
-                <button type="button" class="icon-button" id="demo-theme-toggle"><svg aria-hidden="true" class="icon"><use href="#i-sun"/></svg></button>
-              </div>
-              <div class="reader-tools">
-                <button type="button" class="icon-button" id="toc-toggle" aria-controls="outline" aria-expanded="true" aria-label="文档目录" data-label="Contents"><svg aria-hidden="true" class="icon"><use href="#i-list"/></svg></button>
-                <div class="tools-group pager">
-                  <button type="button" class="icon-button" id="prev" aria-label="上一页" data-label="Previous page"><svg aria-hidden="true" class="icon"><use href="#i-left"/></svg></button>
-                  <span aria-live="polite" id="page-no">1 / 3</span>
-                  <button type="button" class="icon-button" id="next" aria-label="下一页" data-label="Next page"><svg aria-hidden="true" class="icon"><use href="#i-right"/></svg></button>
-                </div>
-                <div class="tools-group zoom">
-                  <button type="button" class="icon-button" id="smaller" aria-label="缩小" data-label="Zoom out"><svg aria-hidden="true" class="icon"><use href="#i-minus"/></svg></button>
-                  <button type="button" id="zoom-reset" aria-label="还原大小" data-label="Reset zoom">100%</button>
-                  <button type="button" class="icon-button" id="larger" aria-label="放大" data-label="Zoom in"><svg aria-hidden="true" class="icon"><use href="#i-plus"/></svg></button>
-                </div>
-                <div class="tools-group edit">
-                  <button type="button" class="icon-button" data-tool="marker" aria-pressed="true" aria-label="高亮句子" data-label="Highlight a sentence"><svg aria-hidden="true" class="icon"><use href="#i-marker"/></svg></button>
-                  <button type="button" class="icon-button" data-tool="eraser" aria-pressed="false" aria-label="橡皮擦" data-label="Erase a highlight"><svg aria-hidden="true" class="icon"><use href="#i-eraser"/></svg></button>
-                  <button type="button" class="icon-button" id="undo" aria-label="撤销标注" data-label="Undo annotation" disabled><svg aria-hidden="true" class="icon"><use href="#i-undo"/></svg></button>
-                </div>
-                <div class="reader-search">
-                  <button class="icon-button" id="search-toggle" aria-controls="search-form" aria-expanded="false" type="button" aria-label="搜索文档" data-label="Search document"><svg aria-hidden="true" class="icon"><use href="#i-search"/></svg></button>
-                  <form role="search" id="search-form">
-                    <label for="search-input" aria-hidden="true"><svg class="icon"><use href="#i-search"/></svg></label>
-                    <input id="search-input" type="search" autocomplete="off" maxlength="60" aria-label="搜索文档" data-label="Search document" />
-                    <output id="search-count" for="search-input"></output>
-                    <button type="submit" class="icon-button" aria-label="下一个结果" data-label="Next result"><svg aria-hidden="true" class="icon"><use href="#i-right"/></svg></button>
-                  </form>
-                </div>
-              </div>
-              <div class="reader-body">
-                <nav id="outline" aria-label="文档目录" data-label="Contents">
-                  <div><svg aria-hidden="true" class="icon"><use href="#i-list"/></svg><span data-en="Contents">文档目录</span></div>
-                  <div id="chapters"></div>
-                </nav>
-                <div class="paper-stage" tabindex="0" aria-label="示例文档" data-label="Sample document">
-                  <article class="paper">
-                    <div class="landscape">
-                      <svg class="panorama" aria-hidden="true"><use href="#lake"/></svg>
-                      <div class="folio"><small id="folio"></small><h2 id="article-title"></h2></div>
-                    </div>
-                    <div id="prose"></div>
-                  </article>
-                </div>
-              </div>
-            </section>
-            <noscript><img src="images/reading.png" alt="MoPDF 阅读界面" width="1538" height="998"></noscript>
-          </div>
-          <div class="demo-caption">
-            <span><i class="caption-dot"></i><span id="demo-hint"></span></span>
-            <button class="quiet-button" id="show-screenshots" type="button">
-              <span data-en="View app screenshots">查看软件真实界面</span><svg aria-hidden="true" class="icon"><use href="#i-up-right"/></svg>
-            </button>
-          </div>
-        </div>
+        <a class="reading-preview container" id="show-screenshots" href="images/reading-wisteria.png"
+           aria-label="放大查看紫藤暮雪主题的阅读界面和更多 MoPDF 实机截图"
+           data-label="Enlarge the Wisteria reading view and browse more MoPDF screenshots">
+          <img class="preview-surface" src="images/reading-wisteria.png" width="1518" height="925"
+               fetchpriority="high" alt="MoPDF 紫藤暮雪深色主题下的阅读窗口，左侧展开文档目录" />
+          <span class="text-link"><span data-en="More screenshots">更多实机截图</span><svg class="icon" aria-hidden="true"><use href="#i-up-right"/></svg></span>
+        </a>
       </section>
 
       <section class="features section container" id="features" aria-labelledby="features-title">
@@ -531,7 +473,6 @@
           <a href="https://github.com/mofan6/MoPDF/tree/main/docs" data-en="Website source">本站源码</a>
         </div>
       </div>
-      <p class="footer-note" data-en="The web demo uses a sample document. Your changes stay on this page.">网页演示使用示例文档，标注仅在当前页面有效。</p>
     </footer>
     <dialog class="gallery-dialog" id="gallery-dialog" aria-labelledby="gallery-title">
       <div class="dialog-heading">
@@ -539,13 +480,14 @@
         <button type="button" class="icon-button dialog-close" aria-label="关闭截图预览" data-label="Close screenshot viewer"><svg aria-hidden="true" class="icon"><use href="#i-close"/></svg></button>
       </div>
       <div class="gallery-tabs" role="group" aria-label="选择软件截图" data-label="Choose a screenshot">
-        <button type="button" data-gallery="reading" aria-pressed="true" data-en="Reading">文档阅读</button>
+        <button type="button" data-gallery="reading-wisteria" aria-pressed="true" data-en="Dark reading">深色阅读</button>
+        <button type="button" data-gallery="reading-wisteria-light" aria-pressed="false" data-en="Light reading">浅色阅读</button>
         <button type="button" data-gallery="home" aria-pressed="false" data-en="Home">主页</button>
         <button type="button" data-gallery="themes" aria-pressed="false" data-en="Themes">主题设置</button>
         <button type="button" data-gallery="night" aria-pressed="false" data-en="Night mode">夜间模式</button>
       </div>
-      <a id="gallery-full" href="images/reading.png" target="_blank" rel="noopener">
-        <img id="gallery-image" alt="MoPDF 文档阅读" width="1538" height="998" />
+      <a id="gallery-full" href="images/reading-wisteria.png" target="_blank" rel="noopener">
+        <img id="gallery-image" alt="MoPDF 深色阅读" width="1518" height="925" />
       </a>
       <p data-en="Select the screenshot to open the full-size image.">点击截图查看原图</p>
     </dialog>

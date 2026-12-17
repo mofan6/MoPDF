@@ -76,12 +76,12 @@
       float violet = smoothstep(0.20, 0.69, density);
       float pearl = smoothstep(0.36, 0.76, ribbon + density * 0.19);
 
-      // Moect's lavender with warm apricot light, like a fading evening sky.
-      vec3 color = mix(vec3(0.035, 0.024, 0.055), vec3(0.32, 0.22, 0.46), violet);
-      color = mix(color, vec3(0.72, 0.60, 0.68), pearl * 0.65);
+      // Wisteria violet, with soft lilac ridges and a periwinkle glow.
+      vec3 color = mix(vec3(0.044, 0.033, 0.090), vec3(0.33, 0.225, 0.54), violet);
+      color = mix(color, vec3(0.76, 0.66, 0.87), pearl * 0.64);
       color *= 0.70 + 0.30 * smoothstep(0.2, 0.7, density);
       float light = exp(-length((uv - vec2(0.80, 0.82)) * vec2(aspect, 1.0)) * 2.8);
-      color += vec3(0.24, 0.135, 0.055) * light;
+      color += vec3(0.095, 0.136, 0.255) * light;
       float vignette = smoothstep(0.3, 0.95, length(uv - 0.5));
       color *= 1.0 - vignette * 0.30;
       color += (randomValue(gl_FragCoord.xy) - 0.5) * 0.006;
@@ -288,7 +288,7 @@
 
   function applyProgress() {
     header.style.setProperty("--header-progress", headerProgress.toFixed(4));
-    // Settle on whole pixels as soon as the reader reaches the navigation bar.
+    // Settle on whole pixels as soon as the screenshot reaches the navigation bar.
     const phase = Math.min(1, heroProgress / 0.34);
     const tiltProgress = Math.sin(phase * Math.PI) ** 2 * 0.5;
     surface.style.transform =
