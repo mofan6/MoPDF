@@ -804,14 +804,19 @@ static void RemoveDialogItem(HWND hDlg, int itemId, int prevId = 0) {
     MoveWindow(hDlg, dlgRc.x, dlgRc.y, dlgRc.dx, dlgRc.dy - shrink, TRUE);
 }
 
-static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp) {
-    GlobalPrefs* prefs;
+static void EnableHistoryOptions(HWND hDlg) {
+    bool enabled = IsDlgButtonChecked(hDlg, IDC_REMEMBER_OPENED_FILES) == BST_CHECKED;
+    EnableWindow(GetDlgItem(hDlg, IDC_REMEMBER_STATE_PER_DOCUMENT), enabled);
+    EnableWindow(GetDlgItem(hDlg, IDC_RESTORE_SESSION), enabled);
+}
+
+static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPARAM) {
+    // A settings-file reload can replace gGlobalPrefs while this dialog is open.
+    auto prefs = gGlobalPrefs;
 
     switch (msg) {
         //[ ACCESSKEY_GROUP Settings Dialog
         case WM_INITDIALOG:
-            prefs = (GlobalPrefs*)lp;
-            SetWindowLongPtr(hDlg, GWLP_USERDATA, (LONG_PTR)prefs);
             // Mo::dress supplies the child styling. Keep the native fallback for RTL.
             if (UseDarkModeLib() && IsUIRtl()) {
                 DarkMode::setDarkWndSafe(hDlg);
@@ -819,39 +824,52 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
             {
                 HWND hwndCb = GetDlgItem(hDlg, IDC_DEFAULT_LAYOUT);
                 // Fill the page layouts into the select box
-                CbAddString(hwndCb, _TRA("Automatic"));
-                CbAddString(hwndCb, _TRA("Single Page"));
-                CbAddString(hwndCb, _TRA("Facing"));
-                CbAddString(hwndCb, _TRA("Book View"));
-                CbAddString(hwndCb, _TRA("Continuous"));
-                CbAddString(hwndCb, _TRA("Continuous Facing"));
-                CbAddString(hwndCb, _TRA("Continuous Book View"));
+                CbAddString(hwndCb, Mo::local("Automatic", "自动"));
+                CbAddString(hwndCb, Mo::local("Single Page", "单页"));
+                CbAddString(hwndCb, Mo::local("Facing", "双页", "Two pages"));
+                CbAddString(hwndCb, Mo::local("Book View", "双页（封面单独显示）", "Two pages with cover"));
+                CbAddString(hwndCb, Mo::local("Continuous", "单页连续滚动", "Continuous single page"));
+                CbAddString(hwndCb, Mo::local("Continuous Facing", "双页连续滚动", "Continuous two pages"));
+                CbAddString(hwndCb, Mo::local("Continuous Book View", "双页连续滚动（封面单独显示）",
+                                            "Continuous two pages with cover"));
                 int selIdx = (int)prefs->defaultDisplayModeEnum - (int)DisplayMode::Automatic;
                 CbSetCurrentSelection(hwndCb, selIdx);
             }
 
             SetupZoomComboBox(hDlg, IDC_DEFAULT_ZOOM, false, prefs->defaultZoomFloat);
+            {
+                HWND renderer = GetDlgItem(hDlg, IDC_PDF_RENDERER);
+                bool available = Mo::pdfiumAvailable();
+                CbAddString(renderer, "MuPDF");
+                if (available) CbAddString(renderer, "PDFium");
+                CbSetCurrentSelection(renderer, available && prefs->usePdfium ? 1 : 0);
+                EnableWindow(renderer, available);
 
-            CheckDlgButton(hDlg, IDC_DEFAULT_SHOW_TOC, prefs->showToc ? BST_CHECKED : BST_UNCHECKED);
-            CheckDlgButton(hDlg, IDC_REMEMBER_STATE_PER_DOCUMENT,
-                           prefs->rememberStatePerDocument ? BST_CHECKED : BST_UNCHECKED);
-            EnableWindow(GetDlgItem(hDlg, IDC_REMEMBER_STATE_PER_DOCUMENT), prefs->rememberOpenedFiles);
-            CheckDlgButton(hDlg, IDC_USE_TABS, prefs->useTabs ? BST_CHECKED : BST_UNCHECKED);
-            CheckDlgButton(hDlg, IDC_CHECK_FOR_UPDATES, prefs->smoothScroll ? BST_CHECKED : BST_UNCHECKED);
-            
-            CheckDlgButton(hDlg, IDC_REMEMBER_OPENED_FILES, prefs->rememberOpenedFiles ? BST_CHECKED : BST_UNCHECKED);
-
-            HwndSetText(hDlg, Mo::local("&Options","阅读设置","Reading preferences"));
-            HwndSetDlgItemText(hDlg, IDC_SECTION_VIEW, _TRA("View"));
-            HwndSetDlgItemText(hDlg, IDC_DEFAULT_LAYOUT_LABEL, _TRA("Default &Layout:"));
-            HwndSetDlgItemText(hDlg, IDC_DEFAULT_ZOOM_LABEL, _TRA("Default &Zoom:"));
-            HwndSetDlgItemText(hDlg, IDC_DEFAULT_SHOW_TOC, _TRA("Show the &bookmarks sidebar when available"));
-            HwndSetDlgItemText(hDlg, IDC_REMEMBER_STATE_PER_DOCUMENT,
-                               _TRA("&Remember these settings for each document"));
-            HwndSetDlgItemText(hDlg, IDC_SECTION_ADVANCED, _TRA("Advanced"));
-            HwndSetDlgItemText(hDlg, IDC_USE_TABS, _TRA("Use &tabs"));
-            HwndSetDlgItemText(hDlg, IDC_CHECK_FOR_UPDATES, Mo::local("Smooth scrolling","平滑滚动"));
-            HwndSetDlgItemText(hDlg, IDC_REMEMBER_OPENED_FILES, _TRA("Remember &opened files"));
+                auto toggle = [hDlg](int id, bool on, const char* caption) {
+                    CheckDlgButton(hDlg, id, on ? BST_CHECKED : BST_UNCHECKED);
+                    HwndSetDlgItemText(hDlg, id, caption);
+                };
+                toggle(IDC_RTL_COMICS, prefs->comicBookUI.cbxMangaMode,
+                       Mo::local("Right-to-left comics", "漫画从右往左翻页"));
+                toggle(IDC_SMOOTH_SCROLL, prefs->smoothScroll, Mo::local("Smooth scrolling", "平滑滚动"));
+                toggle(IDC_DEFAULT_SHOW_TOC, prefs->showToc,
+                       Mo::local("Show the &bookmarks sidebar when available", "打开时显示书签", "Show bookmarks"));
+                toggle(IDC_USE_TABS, prefs->useTabs, Mo::local("Use &tabs", "使用多标签", "Use tabs"));
+                toggle(IDC_REMEMBER_OPENED_FILES, prefs->rememberOpenedFiles,
+                       Mo::local("Remember &opened files", "记录最近打开的文档", "Remember recent files"));
+                toggle(IDC_REMEMBER_STATE_PER_DOCUMENT, prefs->rememberStatePerDocument,
+                       Mo::local("&Remember these settings for each document", "记住阅读进度和缩放", "Remember page and zoom"));
+                toggle(IDC_REMEMBER_PLACEMENT, prefs->rememberWindowPosition,
+                       Mo::local("Remember window position", "记住窗口位置和大小"));
+                toggle(IDC_RESTORE_SESSION, prefs->restoreSession, Mo::local("Restore last session", "恢复上次会话"));
+                EnableHistoryOptions(hDlg);
+            }
+            HwndSetText(hDlg, Mo::local("&Options", "阅读设置", "Reading preferences"));
+            HwndSetDlgItemText(hDlg, IDC_SECTION_VIEW, Mo::local("View", "页面显示"));
+            HwndSetDlgItemText(hDlg, IDC_DEFAULT_LAYOUT_LABEL, Mo::local("Default &Layout:", "默认页面布局", "Default layout"));
+            HwndSetDlgItemText(hDlg, IDC_DEFAULT_ZOOM_LABEL, Mo::local("Default &Zoom:", "默认缩放比例", "Default zoom"));
+            HwndSetDlgItemText(hDlg, IDC_PDF_RENDERER_LABEL, Mo::local("PDF renderer", "PDF 渲染引擎"));
+            HwndSetDlgItemText(hDlg, IDC_SECTION_ADVANCED, Mo::local("Startup and history", "启动与历史记录"));
             HwndSetDlgItemText(hDlg, IDC_SECTION_INVERSESEARCH, _TRA("Set inverse search command-line"));
             HwndSetDlgItemText(hDlg, IDC_CMDLINE_LABEL,
                                _TRA("Enter the command-line to invoke when you double-click on the PDF document:"));
@@ -903,18 +921,22 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
         case WM_COMMAND:
             switch (LOWORD(wp)) {
                 case IDOK:
-                    prefs = (GlobalPrefs*)GetWindowLongPtr(hDlg, GWLP_USERDATA);
                     prefs->defaultDisplayModeEnum =
                         (DisplayMode)(SendDlgItemMessage(hDlg, IDC_DEFAULT_LAYOUT, CB_GETCURSEL, 0, 0) +
                                       (int)DisplayMode::Automatic);
                     prefs->defaultZoomFloat = GetZoomComboBoxValue(hDlg, IDC_DEFAULT_ZOOM, prefs->defaultZoomFloat);
-
+                    if (Mo::pdfiumAvailable()) {
+                        prefs->usePdfium = SendDlgItemMessage(hDlg, IDC_PDF_RENDERER, CB_GETCURSEL, 0, 0) == 1;
+                    }
+                    prefs->comicBookUI.cbxMangaMode = IsDlgButtonChecked(hDlg, IDC_RTL_COMICS) == BST_CHECKED;
+                    prefs->rememberWindowPosition = IsDlgButtonChecked(hDlg, IDC_REMEMBER_PLACEMENT) == BST_CHECKED;
+                    prefs->restoreSession = IsDlgButtonChecked(hDlg, IDC_RESTORE_SESSION) == BST_CHECKED;
                     prefs->showToc = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_DEFAULT_SHOW_TOC));
                     prefs->rememberStatePerDocument =
                         (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_REMEMBER_STATE_PER_DOCUMENT));
                     prefs->useTabs = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_USE_TABS));
                     prefs->checkForUpdates = false;
-                    prefs->smoothScroll = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_CHECK_FOR_UPDATES));
+                    prefs->smoothScroll = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_SMOOTH_SCROLL));
                     prefs->rememberOpenedFiles = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_REMEMBER_OPENED_FILES));
                     if (prefs->enableTeXEnhancements && CanAccessDisk()) {
                         char* tmp = HwndGetTextTemp(GetDlgItem(hDlg, IDC_CMDLINE));
@@ -928,15 +950,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     EndDialog(hDlg, IDCANCEL);
                     return TRUE;
 
-                case IDC_REMEMBER_OPENED_FILES: {
-                    bool rememberOpenedFiles = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_REMEMBER_OPENED_FILES));
-                    EnableWindow(GetDlgItem(hDlg, IDC_REMEMBER_STATE_PER_DOCUMENT), rememberOpenedFiles);
-                }
-                    return TRUE;
-
-                case IDC_DEFAULT_SHOW_TOC:
-                case IDC_REMEMBER_STATE_PER_DOCUMENT:
-                case IDC_CHECK_FOR_UPDATES:
+                case IDC_REMEMBER_OPENED_FILES:
+                    EnableHistoryOptions(hDlg);
                     return TRUE;
             }
             break;
@@ -944,8 +959,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
     return FALSE;
 }
 
-INT_PTR Dialog_Settings(HWND hwnd, GlobalPrefs* prefs) {
-    return CreateDialogBox(IDD_DIALOG_SETTINGS, hwnd, Dialog_Settings_Proc, (LPARAM)prefs);
+INT_PTR Dialog_Settings(HWND hwnd) {
+    return CreateDialogBox(IDD_DIALOG_SETTINGS, hwnd, Dialog_Settings_Proc, 0);
 }
 
 #ifndef ID_APPLY_NOW

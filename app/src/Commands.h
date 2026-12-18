@@ -84,6 +84,9 @@ enum {
 
     CmdLast = CmdFavoriteLast,
     CmdFileAssociations = CmdLast + 21,
+    CmdCaptureRegion = CmdLast + 22,
+    CmdSeamlessContinuous = CmdLast + 23,
+    CmdFloatingToolbar = CmdLast + 24,
     CmdFirstCustom = CmdLast + 100,
 
     // aliases, at the end to not mess ordering

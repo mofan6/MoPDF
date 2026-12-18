@@ -51,7 +51,8 @@ static void OnMouseLeftButtonDownAbout(MainWindow* win, int x, int y, WPARAM) {
     // remember a link under so that on mouse up we only activate
     // link if mouse up is on the same link as mouse down
     win->urlOnLastButtonDown.SetCopy(GetStaticLinkAtTemp(win->staticLinks, x, y, nullptr));
-    if (str::Eq(win->urlOnLastButtonDown,"<mo.theme>")||str::Eq(win->urlOnLastButtonDown,"<mo.about>"))
+    if (str::Eq(win->urlOnLastButtonDown,"<mo.theme>")||str::Eq(win->urlOnLastButtonDown,"<mo.about>")||
+        str::Eq(win->urlOnLastButtonDown,"<mo.settings>"))
         Mo::prepareTheme(win->hwndFrame);
 }
 

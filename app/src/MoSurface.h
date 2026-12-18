@@ -11,6 +11,11 @@ const wchar_t* ui(const char* key,const char* simplified,const char* english=nul
 void registerFace();
 void captionMark(HDC,int,int,int);
 void settings(MainWindow*);
+void toggleReadingOption(MainWindow*, int);
+bool pdfiumAvailable();
+void refreshPdfRenderer();
+bool canCaptureRegion(MainWindow*);
+void captureRegion(MainWindow*);
 void fileAssociations(MainWindow*);
 void closeFrames();
 void handleRevealInput(UINT);

@@ -277,7 +277,7 @@ static MainWindow* LoadOnStartup(const char* filePath, const Flags& flags, bool 
 }
 
 void SetTabState(WindowTab* tab, TabState* state) {
-    if (!tab || !tab->ctrl) {
+    if (!tab || !tab->ctrl || !gGlobalPrefs->rememberStatePerDocument) {
         return;
     }
 
@@ -307,25 +307,17 @@ void SetTabState(WindowTab* tab, TabState* state) {
         SwitchToDisplayMode(win, displayMode);
     }
 
-    if (dm) {
-        ScrollState scrollState = {state->pageNo, state->scrollPos.x, state->scrollPos.y};
-        dm->SetScrollState(scrollState);
-    } else {
-        ctrl->GoToPage(state->pageNo, true);
-    }
-
+    // Resolve the saved anchor against the final layout, zoom and rotation.
     float zoom = ZoomFromString(state->zoom, kInvalidZoom);
-    if (zoom != kInvalidZoom) {
-        if (dm) {
-            dm->Relayout(zoom, state->rotation);
-        } else {
-            ctrl->SetZoomVirtual(zoom, nullptr);
-        }
+    if (dm) {
+        dm->Relayout(zoom != kInvalidZoom ? zoom : dm->GetZoomVirtual(), state->rotation);
+        dm->SetScrollState({state->pageNo, state->scrollPos.x, state->scrollPos.y});
+    } else {
+        if (zoom != kInvalidZoom) ctrl->SetZoomVirtual(zoom, nullptr);
+        ctrl->GoToPage(state->pageNo, true);
     }
 }
 
-// TODO: when files are lazy loaded, they do not restore TabState. Need to remember
-// it in LoadArgs and call SetTabState() if present after loading
 static void RestoreTabOnStartup(MainWindow* win, TabState* state, bool lazyLoad = true) {
     logf("RestoreTabOnStartup: state->filePath: '%s'\n", state->filePath);
     LoadArgs args(state->filePath, win);
@@ -405,7 +397,7 @@ static bool SetupPluginMode(Flags& i) {
 static HWND FindPrevInstWindow(HANDLE* hMutex) {
     // create a unique identifier for this executable and appdata combination
     // (allows independent side-by-side installations)
-    TempStr combinedPath = str::JoinTemp(GetSelfExePathTemp(), "|", GetAppDataDirTemp());
+    TempStr combinedPath = str::JoinTemp(GetSelfExePathTemp(), "|", GetSettingsPathTemp());
     str::ToLowerInPlace(combinedPath);
     u32 hash = MurmurHash2(combinedPath, str::Len(combinedPath));
     TempStr mapId = str::FormatTemp("MoPDF-%08x", hash);
@@ -2413,7 +2405,8 @@ ContinueOpenWindow:
     gInitialSessionData = gGlobalPrefs->sessionData;
     gGlobalPrefs->sessionData = new Vec<SessionData*>();
 
-    restoreSession = gGlobalPrefs->restoreSession && (gInitialSessionData->Size() > 0) && !gPluginMode;
+    restoreSession = gGlobalPrefs->rememberOpenedFiles && gGlobalPrefs->restoreSession &&
+                     gInitialSessionData->Size() > 0 && !gPluginMode;
     if (!gGlobalPrefs->useTabs && (existingInstanceHwnd != nullptr)) {
         // do not restore a session if tabs are disabled and MoPDF is already running
         // TODO: maybe disable restoring if tabs are disabled?

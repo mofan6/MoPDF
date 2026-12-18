@@ -45,7 +45,7 @@
 #define IDC_DEFAULT_SHOW_TOC            1026
 #define IDC_REMEMBER_STATE_PER_DOCUMENT 1027
 #define IDC_SECTION_ADVANCED            1028
-#define IDC_CHECK_FOR_UPDATES           1029
+#define IDC_SMOOTH_SCROLL               1029
 #define IDC_REMEMBER_OPENED_FILES       1031
 #define IDC_FIND_EDIT                   1032
 #define IDC_MATCH_CASE                  1033
@@ -63,6 +63,11 @@
 #define IDC_PRINT_SCALE_FIT             1062
 #define IDC_PRINT_SCALE_NONE            1063
 #define IDC_SECTION_PRINT_COMPATIBILITY 1070
+#define IDC_PDF_RENDERER_LABEL          1071
+#define IDC_PDF_RENDERER                1072
+#define IDC_RTL_COMICS                  1073
+#define IDC_REMEMBER_PLACEMENT          1074
+#define IDC_RESTORE_SESSION             1075
 #define IDC_TOC_LABEL_WITH_CLOSE        1101
 #define IDC_FAV_LABEL_WITH_CLOSE        1106
 #define IDB_RELOADING_CUE               2010

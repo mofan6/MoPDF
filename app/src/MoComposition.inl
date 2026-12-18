@@ -14,9 +14,11 @@ struct Compositor {
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDCompositionDevice> comp;
     void reset(){comp.Reset();context.Reset();device.Reset();}
-    bool init(){
+    bool ready()const{
         BOOL ok=FALSE;
-        if(comp&&SUCCEEDED(comp->CheckDeviceState(&ok))&&ok)return true;
+        return comp&&SUCCEEDED(comp->CheckDeviceState(&ok))&&ok;
+    }
+    bool create(){
         reset();
         ComPtr<IDXGIDevice> dx;
         if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -39,24 +41,43 @@ struct Compositor {
         return SUCCEEDED(image->EndDraw())&&good&&SUCCEEDED(visual->SetContent(image.Get()));
     }
 };
-static Compositor compositor;
+// Never mutate a device used by a live visual from the warm-up thread.
+// Hand the completed device to the UI only after a non-blocking signal check.
+static Compositor compositor,stagingDevice;
 static HANDLE warmThread=nullptr;
+static double retryDeviceAfter=0;
 static void warmComposition(){
-    if(!warmThread&&!compositor.device&&motion()){
+    if(!warmThread&&nowMs()>=retryDeviceAfter&&motion()&&!compositor.ready()){
         warmThread=CreateThread(nullptr,0,[](void*)->DWORD{
             // Avoid device-driver initialization competing with the startup frame.
             Sleep(50);
             if(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))){
-                compositor.init();CoUninitialize();
+                if(!stagingDevice.create())stagingDevice.reset();
+                CoUninitialize();
             }
             return 0;
         },nullptr,0,nullptr);
+        if(!warmThread)retryDeviceAfter=nowMs()+30000;
     }
 }
 static bool warmed(bool wait=false){
-    if(!warmThread)return true;
-    if(WaitForSingleObject(warmThread,wait?INFINITE:0)!=WAIT_OBJECT_0)return false;
-    CloseHandle(warmThread);warmThread=nullptr;return true;
+    if(warmThread){
+        if(WaitForSingleObject(warmThread,wait?INFINITE:0)!=WAIT_OBJECT_0)return false;
+        CloseHandle(warmThread);warmThread=nullptr;
+        if(!wait&&stagingDevice.ready()){
+            compositor=std::move(stagingDevice);
+            retryDeviceAfter=0;
+            return true;
+        }
+        stagingDevice.reset();
+        retryDeviceAfter=nowMs()+30000;
+    }
+    // On unsupported drivers (or remote sessions) do not synchronously retry
+    // D3D11CreateDevice each time a popup opens or closes. Retry off the UI thread.
+    if(wait)return false; // shutdown only
+    if(compositor.ready())return true;
+    warmComposition();
+    return false;
 }
 // Both snapshots must fit *inside* the live window's rounded client boundary.
 // DWM owns the outer border and shadow. PrintWindow includes invisible resize

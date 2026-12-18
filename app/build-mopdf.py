@@ -1,6 +1,7 @@
 """Build the native Windows reader with MSVC and Python 3.10+."""
 from pathlib import Path
-import os,xml.etree.ElementTree as ET,concurrent.futures as futures,subprocess as sp,sys,hashlib,threading,time
+import os,xml.etree.ElementTree as ET,concurrent.futures as futures,subprocess as sp,sys,hashlib,time
+import lzma, struct, zlib
 src=Path(__file__).resolve().parent
 os.chdir(src/'vs2022')
 import argparse
@@ -38,12 +39,72 @@ def run(cmd):
         print((' '.join(cmd) if not isinstance(cmd,str) else cmd)[-240:],s[:2600],flush=True)
         return False
     return True
+
+def packed(path, data):
+    # No subsetting or conversion. One length-prefixed zlib stream per asset
+    # lets the reader restore just the requested font or text file.
+    header = b'MoZ1' + struct.pack('<I', len(data))
+    if path.exists():
+        old = path.read_bytes()
+        try:
+            if old.startswith(header) and zlib.decompress(old[8:]) == data:
+                return path
+        except zlib.error:
+            pass
+    path.write_bytes(header + zlib.compress(data, 9))
+    return path
+
+def pack_pdfium(path, dll):
+    # LzSA stream: no branch filter, five LZMA properties, compressed bytes.
+    # Only the first use decodes the DLL. Reject stale or truncated build caches.
+    header = struct.pack('<I', len(dll)) + hashlib.sha256(dll).digest() + b'\0'
+    if path.exists():
+        cached = path.read_bytes()
+        if cached.startswith(header):
+            stream = cached[37:42] + b'\xff' * 8 + cached[42:]
+            try:
+                if lzma.decompress(stream, format=lzma.FORMAT_ALONE, memlimit=32 << 20) == dll:
+                    return
+            except lzma.LZMAError:
+                pass
+    blob = lzma.compress(dll, format=lzma.FORMAT_ALONE)
+    path.write_bytes(header + blob[:5] + blob[13:])
+
+def prepare_pdfium():
+    # Distribution wheels provide PDFium's native library and its license bundle.
+    # Never install the Python package or execute code from the archive.
+    import urllib.request, zipfile
+    packages = {
+        'x64': ('win_amd64', '74d1bace34fb01c660d0b64344d5a4b7d276942b7c6623c88ab59ea21c5acfbd'),
+        'x86': ('win32', '4cfc5ae26b600f92c5be0a0dccb949c10bd8bd3c93e440b75a362f9c1453fd93'),
+        'arm64': ('win_arm64', 'a20398367f188eb817be156bfd00077dcb5f8ad06c093849f3fa70b8087b4a87'),
+    }
+    tag, expected = packages[arch]
+    wheel = out / f'pypdfium2-5.15.2-py3-none-{tag}.whl'
+    if not wheel.is_file():
+        url = f'https://files.pythonhosted.org/packages/py3/p/pypdfium2/{wheel.name}'
+        print(f'Fetching {wheel.name}', flush=True)
+        with urllib.request.urlopen(url, timeout=60) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != expected:
+            sys.exit('PDFium download did not match the pinned SHA-256')
+        wheel.write_bytes(data)
+    if hashlib.sha256(wheel.read_bytes()).hexdigest() != expected:
+        sys.exit(f'Invalid SHA-256 for {wheel}')
+    with zipfile.ZipFile(wheel) as archive:
+        pack_pdfium(out / 'pdfium.lz', archive.read('pypdfium2_raw/pdfium.dll'))
+        notices = [(src/'MoPDF-NOTICES.txt').read_bytes(), b'PDFium (pypdfium2 5.15.2)']
+        for name in sorted(archive.namelist()):
+            if '/licenses/BUILD_LICENSES/' in name:
+                notices.extend([name.split('BUILD_LICENSES/')[1].encode(), archive.read(name)])
+        packed(out / 'reader-notices.z', b'\r\n\r\n'.join(notices))
+
 headers=max(f.stat().st_mtime for f in (src/'src').rglob('*') if f.suffix in ('.h','.hpp'))
 sourceHeaders={'MoPDF':headers,'utils':headers,'test_util':headers}
 homeHeaders=max(f.stat().st_mtime for f in (src/'src').glob('Mo*.inl'))
 def make(job):
     f,obj,cmd=job
-    if obj.is_file() and obj.stat().st_mtime>sourceHeaders.get(obj.parent.name,0) and obj.stat().st_mtime>max(f.stat().st_mtime,homeHeaders if f.name in ('HomePage.cpp','MoPDF.cpp') else 0) and not args.rebuild: return True
+    if obj.is_file() and obj.stat().st_mtime>sourceHeaders.get(obj.parent.name,0) and obj.stat().st_mtime>max(f.stat().st_mtime,homeHeaders if f.name in ('HomePage.cpp','MoPDF.cpp','Print.cpp','EngineMupdf.cpp','EngineMuPDF.cpp') else 0) and not args.rebuild: return True
     good=run(cmd)
     if not good:obj.unlink(missing_ok=True)
     return good
@@ -68,12 +129,18 @@ for name in [*projects,target]:
         f=Path(item.attrib['Include'])
         if item.tag=='ClCompile':
             obj=objdir/(f.stem+'_'+hashlib.sha1(str(f).encode()).hexdigest()[:7]+'.obj')
-            cmd=flags+['/Fo'+str(obj),str(f)]
+            extra=[]
+            if name=='mupdf' and f.name=='noto.c':
+                extra=['/DMOPDF_PACKED_FONTS']
+            cmd=flags+extra+['/Fo'+str(obj),str(f)]
         else:
             cmd=next((x.text for x in item.findall('Command') if active(x)),None)
             if not cmd:continue
-            cmd=cmd.replace('$(IntDir)',str(objdir)).replace('%(Filename)',f.stem).replace('%(Identity)',str(f))
-            obj=objdir/(f.stem+('_asm' if '_asm.obj' in cmd else '')+'.obj')
+            stem=f.stem
+            if name=='mupdf' and f.suffix.lower() in ('.ttf','.otf','.cff'):
+                f=packed(objdir/(f.name+'.z'), f.read_bytes())
+            cmd=cmd.replace('$(IntDir)',str(objdir)).replace('%(Filename)',stem).replace('%(Identity)',str(f))
+            obj=objdir/(stem+('_asm' if '_asm.obj' in cmd else '')+'.obj')
         assert f.exists(),f
         jobs.append((f,obj,cmd));objs.append(obj)
     groups[name]=objs
@@ -99,7 +166,12 @@ with futures.ThreadPoolExecutor(max_workers=min(12,os.cpu_count() or 4)) as pool
             for t in tasks:t.cancel()
             break
 if errors:sys.exit(1)
-if not args.test and not run(rc):sys.exit(1)
+if not args.test:
+    prepare_pdfium()
+    packed(out/'reader-font.z', (src/'gfx/HarmonyOS_Sans_SC_Medium.ttf').read_bytes())
+    packed(out/'reader-translations.z', (src/'translations/translations-good.txt').read_bytes())
+    rc[1:1] = ['/dMOPDF_PDFIUM', '/I'+str(out)]
+    if not run(rc):sys.exit(1)
 for name,objs in groups.items():
     if name==target:break
     lib=out/(name+'.lib')

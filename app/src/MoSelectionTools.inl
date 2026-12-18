@@ -139,8 +139,7 @@ void flushSelectionTools(MainWindow* win,HDC out,const RECT& dirty){
     if(!tab||tab->tools.quick.rect.IsEmpty()){buffer->Flush(out);return;}
     auto& q=tab->tools.quick;
     if(!quickVisible(tab)){
-        stop(win->hwndCanvas,selectionPulse);
-        q={};
+        ResetSelectionTools(tab);
         buffer->Flush(out);
         return;
     }
@@ -188,11 +187,9 @@ static bool quickInput(WindowTab* tab,UINT msg,WPARAM wp,LPARAM lp){
     auto canvas=win->hwndCanvas;
     if(q.rect.IsEmpty())return false;
     auto dismiss=[&]{
-        bool pressed=q.pressed>=0;
         RECT r=q.bounds;
         bool restore=q.presented&&win->buffer&&win->buffer->hdcBuffer&&quickVisible(tab);
-        q={};stop(canvas,selectionPulse);
-        if(pressed&&GetCapture()==canvas)ReleaseCapture();
+        ResetSelectionTools(tab);
         // Restore the original selection immediately, before a clipboard
         // operation or PDF edit can occupy the UI thread.
         HDC out=restore?GetDC(canvas):nullptr;
@@ -201,7 +198,7 @@ static bool quickInput(WindowTab* tab,UINT msg,WPARAM wp,LPARAM lp){
             ReleaseDC(canvas,out);
         }else InvalidateRect(canvas,&r,FALSE);
     };
-    if(!win->showSelection||!tab->selectionOnPage||tab->tools.mode||msg==WM_MOUSEWHEEL||msg==WM_MOUSEHWHEEL||
+    if(!quickVisible(tab)||msg==WM_MOUSEWHEEL||msg==WM_MOUSEHWHEEL||
        msg==WM_RBUTTONDOWN||msg==WM_MBUTTONDOWN||msg==WM_CANCELMODE||
        (msg==WM_CAPTURECHANGED&&q.pressed>=0)){dismiss();return false;}
     if(msg!=WM_MOUSEMOVE&&msg!=WM_MOUSELEAVE&&msg!=WM_LBUTTONDOWN&&msg!=WM_LBUTTONUP&&
@@ -257,7 +254,7 @@ static bool quickInput(WindowTab* tab,UINT msg,WPARAM wp,LPARAM lp){
                 AnnotationType::Squiggly,AnnotationType::StrikeOut,AnnotationType::Highlight};
             AnnotCreateArgs args{types[hot]};
             SetAnnotCreateArgs(args,nullptr);
-            if(hot==1||hot==5)args.col=penColor(tab->tools.marker,true);
+            if(hot==1||hot==5)args.col=penColor(penStyle(true));
             auto a=MakeAnnotationsFromSelection(tab,&args);
             if(a&&hot==5)ShowEditAnnotationsWindow(tab,a,EditAnnotFocus::Edit);
         }

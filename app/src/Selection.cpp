@@ -27,6 +27,7 @@
 #include "MainWindow.h"
 #include "WindowTab.h"
 #include "Selection.h"
+#include "MoSurface.h"
 #include "Toolbar.h"
 #include "Translations.h"
 #include "uia/Provider.h"
@@ -94,6 +95,17 @@ Vec<SelectionOnPage>* SelectionOnPage::FromTextSelect(TextSel* textSel) {
     return sel;
 }
 
+void ResetSelectionTools(WindowTab* tab) {
+    auto& quick = tab->tools.quick;
+    if (quick.rect.IsEmpty()) return;
+    HWND canvas = tab->win->hwndCanvas;
+    bool release = canvas && quick.pressed >= 0 && GetCapture() == canvas;
+    quick = {};
+    if (canvas) Mo::stop(canvas, Mo::selectionPulse);
+    // Clear the pressed state before the synchronous WM_CAPTURECHANGED.
+    if (release) ReleaseCapture();
+}
+
 void DeleteOldSelectionInfo(MainWindow* win, bool alsoTextSel) {
     win->showSelection = false;
     win->selectionMeasure = SizeF();
@@ -102,7 +114,7 @@ void DeleteOldSelectionInfo(MainWindow* win, bool alsoTextSel) {
         return;
     }
 
-    tab->tools.quick = {};
+    ResetSelectionTools(tab);
     delete tab->selectionOnPage;
     tab->selectionOnPage = nullptr;
     if (alsoTextSel && tab->AsFixed()) {

@@ -15,7 +15,8 @@ struct Depth {
     HWND h=nullptr,parent=nullptr,anchor=nullptr;
     Rect bounds;
     FrameMask clip;
-    Surface soft;
+    Surface quarter,soft;
+    ComPtr<IDCompositionVisual> image;
     ThemeScene scene;
     float alpha=0,from=0;
     double start=0,duration=300,holdUntil=0;
@@ -37,6 +38,30 @@ struct Depth {
             if(!fade())opacity(1);
         }else if(!animate(h,depthClock))opacity(1);
     }
+    // Keep the clip and opacity in native frame coordinates. DWM can upscale
+    // the blurred image directly, saving a CPU expansion and 15/16 of the upload.
+    bool attach(){
+        auto& device=compositor.comp;
+        D2D_MATRIX_3X2_F scale4{4.f,0.f,0.f,4.f,0.f,0.f};
+        if(FAILED(device->CreateTargetForHwnd(h,TRUE,&scene.target))||
+           FAILED(device->CreateVisual(&scene.oldFrame))||!clip.apply(scene.oldFrame.Get())||
+           FAILED(device->CreateVisual(&image))||!compositor.photo(image.Get(),quarter)||
+           FAILED(image->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR))||
+           FAILED(image->SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD))||FAILED(image->SetTransform(scale4))||
+           FAILED(scene.oldFrame->AddVisual(image.Get(),TRUE,nullptr))||
+           FAILED(scene.target->SetRoot(scene.oldFrame.Get())))return false;
+        scene.attached=true;
+        return true;
+    }
+    // Only software rendering, native child controls and a theme change need
+    // a full-size CPU copy. Reuse the same Gaussian image for all three.
+    Surface* backdrop(){
+        if(!soft.dc){
+            if(!quarter.bits||!soft.init(bounds.dx,bounds.dy))return nullptr;
+            quarter.expand(soft.bits,soft.w,soft.h,soft.w);
+        }
+        return &soft;
+    }
     bool refresh(){
         if(inputOnly)return true;
         auto r=WindowRect(parent);
@@ -44,12 +69,16 @@ struct Depth {
         Surface src;
         bool cached=staged&&press.valid(parent,r);
         if(!cached&&!src.snapshot(parent))return false;
-        bool ok=soft.defocus(cached?press.frame:src,8*scale(parent),clip.rect);
+        bool ok=quarter.defocusQuarter(cached?press.frame:src,8*scale(parent),clip.rect);
         if(cached)press.discard();
         if(!ok)return false;
+        soft.reset();
         if(scene.attached){
-            if(!compositor.photo(scene.oldFrame.Get(),soft)||FAILED(compositor.comp->Commit()))return false;
-        }else if(h)InvalidateRect(h,nullptr,FALSE);
+            if(!compositor.photo(image.Get(),quarter)||FAILED(compositor.comp->Commit()))return false;
+        }else if(h){
+            if(!backdrop())return false;
+            InvalidateRect(h,nullptr,FALSE);
+        }
         return true;
     }
     bool valid(){
@@ -115,7 +144,7 @@ static LRESULT CALLBACK depthProc(HWND h,UINT m,WPARAM w,LPARAM l){
     if(m==WM_PAINT||m==WM_PRINTCLIENT){
         PAINTSTRUCT ps{};HDC out=m==WM_PAINT?BeginPaint(h,&ps):(HDC)w;
         if(a->inputOnly){RECT r{};GetClientRect(h,&r);FillRect(out,&r,(HBRUSH)GetStockObject(BLACK_BRUSH));}
-        else if(a->soft.dc)BitBlt(out,0,0,a->soft.w,a->soft.h,a->soft.dc,0,0,SRCCOPY);
+        else if(!a->scene.attached&&a->soft.dc)BitBlt(out,0,0,a->soft.w,a->soft.h,a->soft.dc,0,0,SRCCOPY);
         if(m==WM_PAINT)EndPaint(h,&ps);
         return 0;
     }
@@ -163,11 +192,12 @@ static void startDepth(HWND popup,HWND owner,bool compact,bool gpu,bool inputOnl
         DestroyWindow(h);return;
     }
     // Leave the new visual uncommitted until its foreground is ready.
-    if(!gpu||!a->scene.cover(h,a->soft,a->clip,false)){
+    if(!gpu||!a->attach()){
         if(gpu){
-            a->scene.detach();
+            a->image.Reset();a->scene.detach();
             SetWindowLongW(h,GWL_EXSTYLE,(GetWindowLongW(h,GWL_EXSTYLE)&~WS_EX_NOREDIRECTIONBITMAP)|WS_EX_LAYERED);
         }
+        if(!a->inputOnly&&!a->backdrop()){a->inputOnly=true;a->staged=false;}
         auto clip=a->clip.region();if(!SetWindowRgn(h,clip,FALSE))DeleteObject(clip);
         a->opacity(a->inputOnly?1.f/255:0);
     }

@@ -6,17 +6,20 @@ static std::unique_ptr<gp::Bitmap> swatch[16];
 static void releaseSwatches(){
     for(auto& item:swatch)item.reset();
 }
+static bool seamlessActive(MainWindow* win){
+    return gGlobalPrefs->seamlessContinuous&&(!win->AsFixed()||win->ctrl->GetDisplayMode()==DisplayMode::Continuous);
+}
 struct Appearance {
-    static constexpr float W=704,H=536;
-    static constexpr int closeButton=12,more=13;
+    static constexpr float W=704,H=588;
+    static constexpr int closeButton=14,more=15;
     MainWindow* win=nullptr;
     HWND h=nullptr;
     int hot=-1,down=-1,focus=-1,theme=-1;
     bool keyboard=false;
     HoverItems<more+1> over,pressed;
-    Spring scroll,restore;
+    Spring scroll,restore,seamless,floating;
     void updateMotion(){
-        if(over.running()||pressed.running()||scroll.running()||restore.running())animate(h,pulse);
+        if(over.running()||pressed.running()||scroll.running()||restore.running()||seamless.running()||floating.running())animate(h,pulse);
         else stop(h,pulse);
         InvalidateRect(h,nullptr,FALSE);
     }
@@ -48,8 +51,11 @@ struct Appearance {
             int col=(int)((x-24)/167),row=(int)((y-120)/128);
             if(x<24+col*167+155&&y<120+row*128+116)return row*4+col;
         }
-        if(y>=417&&y<465&&x>=24&&x<W-24)return x<W/2?10:11;
-        if(y>=475&&y<=516&&x>=24&&x<W-24)return more;
+        if(y>=418&&y<518&&x>=24&&x<W-24){
+            int row=y>=472,col=x>=358;
+            if(y<464+54*row&&x<346+334*col)return 10+row*2+col;
+        }
+        if(y>=528&&y<=566&&x>=24&&x<W-24)return more;
         return -1;
     }
     void draw(G& g,float s){
@@ -103,20 +109,24 @@ struct Appearance {
         }
         stroke(g,24,383,W-24,383,rule(),.8f);
         text(g,ui("&Options","阅读偏好","Reading preferences"),25,387,250,31,15,fg());
-        auto choice=[&](int id,float x,const wchar_t* name,Spring& k,int icon){
+        auto choice=[&](int id,const wchar_t* name,Spring& k,int icon){
+            float x=24+334.f*(id%2),y=418+54.f*((id-10)/2);
             float v=k.val(),t=tint(id),p=pressed.tint(id);
-            box(g,x+p,418+p,322-2*p,46-2*p,11,ink(blend(colors().tile,colors().active,px(122*t))),
+            box(g,x+p,y+p,322-2*p,46-2*p,11,ink(blend(colors().tile,colors().active,px(122*t))),
                 marked(id)?violet():edgeTint(colors().accent,t*.66f));
-            symbol(g,icon,x+23,441,15,violet());
-            text(g,name,x+42,418,211,46,13,fg());
-            switchPill(g,x+270,441,v,true,false,tint(id));
+            if(icon)symbol(g,icon,x+23,y+23,15,violet());
+            else floatingGlyph(g,x+23,y+23,violet());
+            text(g,name,x+42,y,216,46,13,fg());
+            switchPill(g,x+270,y+23,v,true,false,tint(id));
         };
-        choice(10,24,ui("Smooth scrolling","平滑滚动","Smooth scrolling"),scroll,0xe8cb);
-        choice(11,358,ui("Restore session on startup","启动时恢复上次会话","Restore session on startup"),restore,0xe81c);
-        box(g,24,476,W-48,38,9,violet(px(25*tint(more))),marked(more)?violet():ink(0,0));
-        text(g,ui("Advanced Settings...","更多阅读设置","More reading settings"),36,476,206,38,13,violet());
-        text(g,ui("View","布局、缩放与阅读记录","Layout, zoom and history"),zh?151.f:251.f,476,300,38,12,low());
-        symbol(g,0xe76c,W-46+3.5f*tint(more),495,12,violet());
+        choice(10,ui("Smooth scrolling","平滑滚动","Smooth scrolling"),scroll,0xe8cb);
+        choice(11,ui("Restore session on startup","启动时恢复上次会话","Restore session on startup"),restore,0xe81c);
+        choice(12,ui("Seamless single page","无缝单页连续"),seamless,0xe9a6);
+        choice(13,ui("Floating toolbar","底部浮动工具栏"),floating,0);
+        box(g,24,528,W-48,38,9,violet(px(25*tint(more))),marked(more)?violet():ink(0,0));
+        text(g,ui("Advanced Settings...","更多阅读设置","More reading settings"),36,528,206,38,13,violet());
+        text(g,ui("View","布局、缩放与阅读记录","Layout, zoom and history"),zh?151.f:251.f,528,300,38,12,low());
+        symbol(g,0xe76c,W-46+3.5f*tint(more),547,12,violet());
     }
     void activate(int k){
         if(k<0||k>more)return;
@@ -139,13 +149,37 @@ struct Appearance {
             reveal(win,schemes[next].key,h,px(x*ratio()),px(y*ratio()));
         }else if(k==10){
             auto& on=gGlobalPrefs->smoothScroll;on=!on;scroll.move(on?1.f:0.f);
-        }else{
+        }else if(k==11){
             auto& on=gGlobalPrefs->restoreSession;on=!on;restore.move(on?1.f:0.f);
+        }else{
+            toggleReadingOption(win,k==12?CmdSeamlessContinuous:CmdFloatingToolbar);
+            return;
         }
         if(k>=10&&HasPermission(Perm::SavePreferences))SaveSettings();
         updateMotion();
     }
 };
+void toggleReadingOption(MainWindow* win,int cmd){
+    if(cmd==CmdSeamlessContinuous){
+        setSeamlessContinuous(win,!seamlessActive(win));
+    }else if(cmd==CmdFloatingToolbar){
+        gGlobalPrefs->floatingToolbar=!gGlobalPrefs->floatingToolbar;
+        gGlobalPrefs->showToolbar=true;
+        for(MainWindow* frame:gWindows){
+            ShowOrHideToolbar(frame);
+            layoutDock(frame);
+        }
+    }else return;
+    if(preferences){
+        auto a=(Appearance*)GetWindowLongPtrW(preferences,GWLP_USERDATA);
+        if(a){
+            a->seamless.move(seamlessActive(a->win)?1.f:0.f);
+            a->floating.move(gGlobalPrefs->floatingToolbar?1.f:0.f);
+            a->updateMotion();
+        }
+    }
+    if(HasPermission(Perm::SavePreferences))SaveSettings();
+}
 static bool warmSwatch(float ratio){
     if(preferences)return false;
     for(int j=0;j<8;j++){
@@ -204,12 +238,13 @@ static LRESULT CALLBACK settingsProc(HWND h,UINT m,WPARAM w,LPARAM l){
             if(w==VK_ESCAPE||(w=='K'&&(GetKeyState(VK_CONTROL)&0x8000))){DestroyWindow(h);return 0;}
             int& k=a->focus;a->keyboard=true;
             if(k<0)k=schemeIndex()/2;
-            if(w==VK_TAB)k=(k+((GetKeyState(VK_SHIFT)&0x8000)?13:1))%14;
+            if(w==VK_TAB)k=(k+((GetKeyState(VK_SHIFT)&0x8000)?Appearance::more:1))%(Appearance::more+1);
             else if(w==VK_RETURN||w==VK_SPACE){a->activate(k);return 0;}
             else if(w>='1'&&w<='8'){k=(int)w-'1';a->activate(k);return 0;}
             else if(w==VK_LEFT||w==VK_RIGHT||w==VK_UP||w==VK_DOWN){
                 if(k<8)k=(k+(w==VK_LEFT?7:w==VK_RIGHT?1:4))%8;
-                else if(k<12)k^=1;
+                else if(k>=10&&k<14&&(w==VK_UP||w==VK_DOWN))k=10+((k-10)^2);
+                else if(k<14)k^=1;
             }
             InvalidateRect(h,nullptr,FALSE);return 0;
         }
@@ -247,6 +282,8 @@ void settings(MainWindow* win){
     auto a=new Appearance;a->win=win;
     a->scroll.move(gGlobalPrefs->smoothScroll?1.f:0.f,true);
     a->restore.move(gGlobalPrefs->restoreSession?1.f:0.f,true);
+    a->seamless.move(seamlessActive(win)?1.f:0.f,true);
+    a->floating.move(gGlobalPrefs->floatingToolbar?1.f:0.f,true);
     HWND h=showPreferenceSheet(preferences,win->hwndFrame,L"MoPDF.Settings",
         ui("&Settings","MoPDF 设置","MoPDF Settings"),settingsProc,a);
     if(h)SetTimer(h,pulse+17,22,nullptr);

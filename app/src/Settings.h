@@ -141,6 +141,20 @@ struct Annotations {
     // default author for created annotations, use (none) to not add an
     // author at all. If not set will use Windows user name
     char* defaultAuthor;
+    // marker RGB
+    int markerColor;
+    // pen RGB
+    int penColor;
+    // marker stroke width
+    int markerWidth;
+    // pen stroke width
+    int penWidth;
+    // marker opacity (1-255)
+    int markerOpacity;
+    // pen opacity (1-255)
+    int penOpacity;
+    // last shape selection, zero for arrow
+    int toolShape;
 };
 
 // list of additional external viewers for various file types.
@@ -181,6 +195,16 @@ struct ForwardSearch {
 struct PrinterDefaults {
     // default value for scaling (shrink, fit, none)
     char* printScale;
+    // last confirmed printer, empty for system default
+    char* printerName;
+    // driver paper ID, zero for driver default
+    int paperSize;
+    // paper width in tenths of a millimeter
+    int paperWidth;
+    // paper height in tenths of a millimeter
+    int paperHeight;
+    // 0 for driver default, 1 for portrait, 2 for landscape
+    int orientation;
 };
 
 // list of handlers for selected text, shown in context menu when text
@@ -402,8 +426,22 @@ struct GlobalPrefs {
     // (use F9 to show it until the window closes or Alt to show it just
     // briefly), only applies if UseTabs is false
     bool showMenubar;
-    // if true, we show the toolbar at the top of the window
+    // show the document toolbar
     bool showToolbar;
+    // use the floating document toolbar (on for new profiles)
+    bool floatingToolbar;
+    // horizontal fraction of toolbar travel
+    float floatingToolbarX;
+    // vertical fraction of toolbar travel
+    float floatingToolbarY;
+    // start with the floating toolbar collapsed
+    bool floatingToolbarCollapsed;
+    // join continuous single pages (on for new profiles)
+    bool seamlessContinuous;
+    // restore window size, position and maximized state
+    bool rememberWindowPosition;
+    // prefer PDFium for PDF page rendering
+    bool usePdfium;
     // if true, we show the Favorites sidebar
     bool showFavorites;
     // if true, we show table of contents (Bookmarks) sidebar if it's
@@ -600,11 +638,19 @@ static const FieldInfo gAnnotationsFields[] = {
     {offsetof(Annotations, textIconColor), SettingType::Color, (intptr_t)""},
     {offsetof(Annotations, textIconType), SettingType::String, (intptr_t)""},
     {offsetof(Annotations, defaultAuthor), SettingType::String, (intptr_t)""},
+    {offsetof(Annotations, markerColor), SettingType::Int, 16769614},
+    {offsetof(Annotations, penColor), SettingType::Int, 2712796},
+    {offsetof(Annotations, markerWidth), SettingType::Int, 14},
+    {offsetof(Annotations, penWidth), SettingType::Int, 3},
+    {offsetof(Annotations, markerOpacity), SettingType::Int, 108},
+    {offsetof(Annotations, penOpacity), SettingType::Int, 255},
+    {offsetof(Annotations, toolShape), SettingType::Int, 0},
 };
 static const StructInfo gAnnotationsInfo = {
-    sizeof(Annotations), 12, gAnnotationsFields,
+    sizeof(Annotations), 19, gAnnotationsFields,
     "HighlightColor\0UnderlineColor\0SquigglyColor\0StrikeOutColor\0FreeTextColor\0FreeTextBackgroundColor\0FreeTextOpa"
-    "city\0FreeTextSize\0FreeTextBorderWidth\0TextIconColor\0TextIconType\0DefaultAuthor"};
+    "city\0FreeTextSize\0FreeTextBorderWidth\0TextIconColor\0TextIconType\0DefaultAuthor\0MarkerColor\0PenColor\0"
+    "MarkerWidth\0PenWidth\0MarkerOpacity\0PenOpacity\0ToolShape"};
 
 static const FieldInfo gExternalViewerFields[] = {
     {offsetof(ExternalViewer, commandLine), SettingType::String, 0},
@@ -626,8 +672,15 @@ static const StructInfo gForwardSearchInfo = {sizeof(ForwardSearch), 4, gForward
 
 static const FieldInfo gPrinterDefaultsFields[] = {
     {offsetof(PrinterDefaults, printScale), SettingType::String, (intptr_t)"shrink"},
+    {offsetof(PrinterDefaults, printerName), SettingType::String, (intptr_t)""},
+    {offsetof(PrinterDefaults, paperSize), SettingType::Int, 0},
+    {offsetof(PrinterDefaults, paperWidth), SettingType::Int, 0},
+    {offsetof(PrinterDefaults, paperHeight), SettingType::Int, 0},
+    {offsetof(PrinterDefaults, orientation), SettingType::Int, 0},
 };
-static const StructInfo gPrinterDefaultsInfo = {sizeof(PrinterDefaults), 1, gPrinterDefaultsFields, "PrintScale"};
+static const StructInfo gPrinterDefaultsInfo = {
+    sizeof(PrinterDefaults), 6, gPrinterDefaultsFields,
+    "PrintScale\0PrinterName\0PaperSize\0PaperWidth\0PaperHeight\0Orientation"};
 
 static const FieldInfo gSelectionHandlerFields[] = {
     {offsetof(SelectionHandler, url), SettingType::String, 0},
@@ -778,6 +831,13 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, reuseInstance), SettingType::Bool, true},
     {offsetof(GlobalPrefs, showMenubar), SettingType::Bool, true},
     {offsetof(GlobalPrefs, showToolbar), SettingType::Bool, true},
+    {offsetof(GlobalPrefs, floatingToolbar), SettingType::Bool, false},
+    {offsetof(GlobalPrefs, floatingToolbarX), SettingType::Float, (intptr_t)"0.5"},
+    {offsetof(GlobalPrefs, floatingToolbarY), SettingType::Float, (intptr_t)"1"},
+    {offsetof(GlobalPrefs, floatingToolbarCollapsed), SettingType::Bool, false},
+    {offsetof(GlobalPrefs, seamlessContinuous), SettingType::Bool, false},
+    {offsetof(GlobalPrefs, rememberWindowPosition), SettingType::Bool, true},
+    {offsetof(GlobalPrefs, usePdfium), SettingType::Bool, false},
     {offsetof(GlobalPrefs, showFavorites), SettingType::Bool, false},
     {offsetof(GlobalPrefs, showToc), SettingType::Bool, true},
     {offsetof(GlobalPrefs, showLinks), SettingType::Bool, false},
@@ -837,11 +897,13 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment, (intptr_t)"Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 78, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 85, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0ReloadMo"
     "difiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSession\0ReuseInstance\0ShowMenubar\0ShowTo"
-    "olbar\0ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0ScrollbarInSinglePage\0SmoothScroll\0FastScrol"
+    "olbar\0FloatingToolbar\0FloatingToolbarX\0FloatingToolbarY\0FloatingToolbarCollapsed\0SeamlessContinuous\0"
+    "RememberWindowPosition\0UsePdfium\0"
+    "ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0ScrollbarInSinglePage\0SmoothScroll\0FastScrol"
     "lOverScrollbar\0PreventSleepInFullscreen\0TabWidth\0Theme\0TocDy\0ToolbarSize\0TreeFontName\0TreeFontSize\0UIFontS"
     "ize\0DisableAntiAlias\0UseSysColors\0UseTabs\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0"
     "\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0ForwardSearch\0\0PrinterDefaults\0\0SelectionHandlers\0\0Shortcuts\0"

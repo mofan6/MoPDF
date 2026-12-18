@@ -131,7 +131,7 @@ TempStr GetAppDataDirTemp() {
     TempStr dir = nullptr;
     if (isPortable) {
         // Follow the user's Documents folder, including redirected locations.
-        // Never probe or create files beside a portable executable.
+        // An explicitly supplied sidecar overrides only GetSettingsPathTemp().
         if (auto documents = GetSpecialFolderTemp(CSIDL_PERSONAL, true)) {
             auto profile = path::JoinTemp(documents, kAppName);
             if (dir::Create(profile) && dir::HasWriteAccess(profile)) {

@@ -205,6 +205,11 @@ const fileTime: Field[] = [mkField("DwHighDateTime", Int, 0, ""), mkField("DwLow
 
 const printerDefaults: Field[] = [
   mkField("PrintScale", Str, "shrink", "default value for scaling (shrink, fit, none)"),
+  mkField("PrinterName", Str, "", "last confirmed printer, empty for system default"),
+  mkField("PaperSize", Int, 0, "driver paper ID, zero for driver default"),
+  mkField("PaperWidth", Int, 0, "paper width in tenths of a millimeter"),
+  mkField("PaperHeight", Int, 0, "paper height in tenths of a millimeter"),
+  mkField("Orientation", Int, 0, "0 for driver default, 1 for portrait, 2 for landscape"),
 ];
 
 const forwardSearch: Field[] = [
@@ -384,6 +389,13 @@ const annotations: Field[] = [
     ),
     "3.4",
   ),
+  mkField("MarkerColor", Int, 0xffe24e, "marker RGB"),
+  mkField("PenColor", Int, 0x2964dc, "pen RGB"),
+  mkField("MarkerWidth", Int, 14, "marker stroke width"),
+  mkField("PenWidth", Int, 3, "pen stroke width"),
+  mkField("MarkerOpacity", Int, 108, "marker opacity (1-255)"),
+  mkField("PenOpacity", Int, 255, "pen opacity (1-255)"),
+  mkField("ToolShape", Int, 0, "last shape selection, zero for arrow"),
 ];
 
 const favorite: Field[] = [
@@ -664,7 +676,14 @@ const globalPrefs: Field[] = [
     ),
     "2.5",
   ),
-  mkField("ShowToolbar", Bool, true, "if true, we show the toolbar at the top of the window"),
+  mkField("ShowToolbar", Bool, true, "show the document toolbar"),
+  mkField("FloatingToolbar", Bool, false, "use the floating document toolbar (on for new profiles)"),
+  mkField("FloatingToolbarX", Float, 0.5, "horizontal fraction of toolbar travel"),
+  mkField("FloatingToolbarY", Float, 1, "vertical fraction of toolbar travel"),
+  mkField("FloatingToolbarCollapsed", Bool, false, "start with the floating toolbar collapsed"),
+  mkField("SeamlessContinuous", Bool, false, "join continuous single pages (on for new profiles)"),
+  mkField("RememberWindowPosition", Bool, true, "restore window size, position and maximized state"),
+  mkField("UsePdfium", Bool, false, "prefer PDFium for PDF page rendering"),
   mkField("ShowFavorites", Bool, false, "if true, we show the Favorites sidebar"),
   mkField(
     "ShowToc",

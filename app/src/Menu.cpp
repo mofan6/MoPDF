@@ -235,6 +235,10 @@ static MenuDef menuDefView[] = {
         _TRN("Show &Pages Continuously"),
         CmdToggleContinuousView,
     },
+    {
+        "Seamless single page",
+        CmdSeamlessContinuous,
+    },
     // TODO: "&Inverse Reading Direction" (since some Mangas might be read left-to-right)?
     {
         _TRN("Man&ga Mode"),
@@ -277,8 +281,16 @@ static MenuDef menuDefView[] = {
         CmdToggleToolbar,
     },
     {
+        "Floating toolbar",
+        CmdFloatingToolbar,
+    },
+    {
         _TRN("Show Scr&ollbars"),
         CmdToggleScrollbars,
+    },
+    {
+        "Capture region",
+        CmdCaptureRegion,
     },
     {
         nullptr,
@@ -991,6 +1003,7 @@ UINT_PTR removeIfNoPrefsPerms[] = {
 };
 
 UINT_PTR removeIfNoCopyPerms[] = {
+    CmdCaptureRegion,
     // TODO: probably those are covered by menuDefSelection
     CmdTranslateSelectionWithGoogle,
     CmdTranslateSelectionWithDeepL,
@@ -1052,6 +1065,8 @@ UINT_PTR removeIfAnnotsNotSupported[] = {
 };
 
 UINT_PTR removeIfChm[] = {
+    CmdSeamlessContinuous,
+    CmdCaptureRegion,
     CmdSinglePageView,
     CmdFacingView,
     CmdBookView,
@@ -1423,6 +1438,12 @@ HMENU BuildMenuFromDef(MenuDef* menuDef, HMENU menu, BuildMenuCtx* ctx) {
         const char* title = md.title;
         if (cmdId == CmdFileAssociations) {
             title = Mo::local("File associations", "关联", "File associations");
+        } else if (cmdId == CmdCaptureRegion) {
+            title = Mo::local("Capture region", "区域截图");
+        } else if (cmdId == CmdSeamlessContinuous) {
+            title = Mo::local("Seamless single page", "无缝单页连续");
+        } else if (cmdId == CmdFloatingToolbar) {
+            title = Mo::local("Floating toolbar", "底部浮动工具栏");
         } else if (!noTranslate) {
             title = trans::GetTranslation(md.title);
         }
@@ -1627,6 +1648,8 @@ void MenuUpdateDisplayMode(MainWindow* win) {
 
     CheckMenuRadioItem(win->menu, CmdViewLayoutFirst, CmdViewLayoutLast, id, MF_BYCOMMAND);
     MenuSetChecked(win->menu, CmdToggleContinuousView, IsContinuous(displayMode));
+    MenuSetChecked(win->menu, CmdSeamlessContinuous, gGlobalPrefs->seamlessContinuous &&
+                   (!enabled || (IsSingle(displayMode) && IsContinuous(displayMode))));
 
     if (win->CurrentTab() && win->CurrentTab()->GetEngineType() == kindEngineComicBooks) {
         bool mangaMode = win->AsFixed()->GetDisplayR2L();
@@ -1659,6 +1682,8 @@ static void MenuUpdateStateForWindow(MainWindow* win) {
 
     MenuSetChecked(win->menu, CmdFavoriteToggle, gGlobalPrefs->showFavorites);
     MenuSetChecked(win->menu, CmdToggleToolbar, gGlobalPrefs->showToolbar);
+    MenuSetChecked(win->menu, CmdFloatingToolbar, gGlobalPrefs->floatingToolbar);
+    MenuSetEnabled(win->menu, CmdCaptureRegion, Mo::canCaptureRegion(win));
     MenuSetChecked(win->menu, CmdToggleScrollbars, !gGlobalPrefs->fixedPageUI.hideScrollbars);
     MenuUpdateDisplayMode(win);
     MenuUpdateZoom(win);

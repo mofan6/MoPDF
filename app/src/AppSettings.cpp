@@ -18,9 +18,9 @@
 #include "EngineBase.h"
 #include "EngineAll.h"
 #include "MoPDFConfig.h"
+#include "MoSurface.h"
 #include "DisplayModel.h"
 #include "FileHistory.h"
-#include "FileThumbnails.h"
 #include "GlobalPrefs.h"
 #include "ProgressUpdateUI.h"
 #include "MoPDF.h"
@@ -82,53 +82,25 @@ TempStr GetSettingsFileNameTemp() {
     return str::DupTemp("MoPDF-settings.txt");
 }
 
-// this could be virtual path when running in app store
+// Opt in by placing a regular settings file next to the portable reader.
+// Keep this decision stable across file watcher reloads and atomic saves.
+// Caches still live in the user profile, even for a read-only USB drive.
+bool UsesPortableSettingsFile() {
+    // Crash reporting reads settings before command-line options and the disk
+    // policy are initialized. Do not cache that early lookup as a profile choice.
+    if (!gCli) return false;
+    static const bool besideExe = [] {
+        if (gCli->appdataDir || !IsRunningInPortableMode() || !HasPermission(Perm::DiskAccess)) return false;
+        auto pathName = path::JoinTemp(GetSelfExeDirTemp(), GetSettingsFileNameTemp());
+        auto attrs = file::GetAttributes(pathName);
+        return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    }();
+    return besideExe;
+}
+
 TempStr GetSettingsPathTemp() {
+    if (UsesPortableSettingsFile()) return path::JoinTemp(GetSelfExeDirTemp(), GetSettingsFileNameTemp());
     return GetPathInAppDataDirTemp(GetSettingsFileNameTemp());
-}
-
-// Older portable builds kept their profile beside the executable. Import only
-// missing files and leave the source intact for the old build and removable media.
-static bool ImportPortableFile(const char* dst, const char* src) {
-    auto attrs = file::GetAttributes(src);
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
-        return false;
-    }
-    if (!file::Copy(dst, src, true)) {
-        return false;
-    }
-    if (attrs & FILE_ATTRIBUTE_READONLY) {
-        file::SetAttributes(dst, FILE_ATTRIBUTE_NORMAL);
-    }
-    return true;
-}
-
-static bool ImportPortableSettings(const char* target) {
-    if (!IsRunningInPortableMode() || (gCli && gCli->appdataDir) || file::Exists(target) ||
-        !HasPermission(Perm::SavePreferences | Perm::DiskAccess)) {
-        return false;
-    }
-    auto legacy = path::JoinTemp(GetSelfExeDirTemp(), GetSettingsFileNameTemp());
-    return ImportPortableFile(target, legacy);
-}
-
-static void ImportPortableThumbnails() {
-    auto cache = GetThumbnailCacheDirTemp();
-    auto legacy = path::JoinTemp(GetSelfExeDirTemp(), path::GetBaseNameTemp(cache));
-    if (!dir::Exists(legacy) || (file::GetAttributes(legacy) & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        return;
-    }
-    // Only bring over the thumbnails referenced by the imported history.
-    Vec<FileState*> frequent;
-    gFileHistory.GetFrequencyOrder(frequent);
-    int n = 0;
-    for (auto fs : frequent) {
-        if (n++ >= kFileHistoryMaxFrequent * 2) break;
-        auto dst = GetThumbnailPathTemp(fs->filePath);
-        if (!dst || file::Exists(dst)) continue;
-        auto src = path::JoinTemp(legacy, path::GetBaseNameTemp(dst));
-        if (file::Exists(src) && dir::Create(cache)) ImportPortableFile(dst, src);
-    }
 }
 
 static void setMin(int& i, int minVal) {
@@ -226,7 +198,6 @@ bool LoadSettings() {
 
     GlobalPrefs* gprefs = nullptr;
     TempStr settingsPath = GetSettingsPathTemp();
-    bool imported = ImportPortableSettings(settingsPath);
     {
         ByteSlice prefsData = file::ReadFile(settingsPath);
 
@@ -234,6 +205,12 @@ bool LoadSettings() {
         ReportIf(!gGlobalPrefs);
         gprefs = gGlobalPrefs;
         prefsData.Free();
+    }
+
+    Mo::refreshPdfRenderer();
+    if (!gprefs->rememberWindowPosition) {
+        gprefs->windowPos = {};
+        gprefs->windowState = WIN_STATE_NORMAL;
     }
 
     if (!gprefs->uiLanguage || !trans::ValidateLangCode(gprefs->uiLanguage)) {
@@ -305,9 +282,6 @@ bool LoadSettings() {
 
     // TODO: verify that all states have a non-nullptr file path?
     gFileHistory.UpdateStatesSource(gprefs->fileStates);
-    if (imported && gprefs->rememberOpenedFiles) {
-        ImportPortableThumbnails();
-    }
     //    auto fontName = ToWStrTemp(gprefs->fixedPageUI.ebookFontName);
     //    SetDefaultEbookFont(fontName.Get(), gprefs->fixedPageUI.ebookFontSize);
 
@@ -370,33 +344,20 @@ static void RememberSessionState() {
                 continue;
             }
             const char* fp = tab->filePath;
-            if (!tab->ctrl) {
-                // lazy loading, file not loaded into a tab
-                // use the saved state from previous session
-                // note: might stil have issues if multiple tabs with same file
-                bool didFind = false;
-                int nWindows = gInitialSessionData->Size();
-                for (int i = 0; i < nWindows; i++) {
-                    SessionData* psd = gInitialSessionData->At(i);
-                    int nTabs = psd->tabStates->Size();
-                    for (int j = 0; j < nTabs; j++) {
-                        TabState* pts = psd->tabStates->At(j);
-                        if (str::Eq(pts->filePath, fp)) {
-                            TabState* ts = CloneTabState(pts);
-                            windowState->tabStates->Append(ts);
-                            didFind = true;
-                            break;
-                        }
-                    }
-                }
-                logf("RememberSessionState: didn't find state for file '%s'\n", fp ? fp : "(none)");
-                // ReportIf(!didFind);
+            if (!tab->ctrl && !tab->tabState) continue;
+            if (!tab->ctrl && gGlobalPrefs->rememberStatePerDocument) {
+                // A lazy tab owns its exact startup state. A path lookup would
+                // conflate two windows reading the same file at different pages.
+                windowState->tabStates->Append(CloneTabState(tab->tabState));
                 continue;
             }
+            // Session restore can reopen paths without recording reading progress.
             FileState* fs = NewFileState(fp);
-            tab->ctrl->GetDisplayState(fs);
-            fs->showToc = tab->showToc;
-            *fs->tocState = tab->tocState;
+            if (gGlobalPrefs->rememberStatePerDocument) {
+                tab->ctrl->GetDisplayState(fs);
+                fs->showToc = tab->showToc;
+                *fs->tocState = tab->tocState;
+            }
             TabState* ts = NewTabState(fs);
             windowState->tabStates->Append(ts);
             DeleteFileState(fs);
@@ -418,10 +379,32 @@ static void RememberSessionState() {
     }
 }
 
+// Coalesce small changes on the UI thread. A normal save (including shutdown)
+// already covers all pending changes, so it cancels the timer.
+static UINT_PTR gSaveSettingsTimer = 0;
+
+static void CancelScheduledSave() {
+    if (!gSaveSettingsTimer) return;
+    KillTimer(nullptr, gSaveSettingsTimer);
+    gSaveSettingsTimer = 0;
+}
+
+static void CALLBACK OnSaveSettingsTimer(HWND, UINT, UINT_PTR id, DWORD) {
+    if (id == gSaveSettingsTimer) SaveSettings();
+}
+
+void ScheduleSaveSettings() {
+    if (gDontSaveSettings || !HasPermission(Perm::SavePreferences)) return;
+    CancelScheduledSave();
+    gSaveSettingsTimer = SetTimer(nullptr, 0, 450, OnSaveSettingsTimer);
+    if (!gSaveSettingsTimer) SaveSettings();
+}
+
 // called whenever global preferences change or a file is
 // added or removed from gFileHistory (in order to keep
 // the list of recently opened documents in sync)
 bool SaveSettings() {
+    CancelScheduledSave();
     if (gDontSaveSettings) {
         // if we are exiting the application by File->Exit,
         // OnMenuExit will have called SaveSettings() already
@@ -480,6 +463,33 @@ bool SaveSettings() {
     return ok;
 }
 
+static void RefreshDocumentSpacing() {
+    for (MainWindow* win : gWindows) {
+        for (WindowTab* tab : win->Tabs()) {
+            DisplayModel* dm = tab->AsFixed();
+            if (!dm) continue;
+            if (dm == win->ctrl) {
+                dm->RefreshPageSpacing();
+            } else {
+                // LoadModelIntoTab will relayout when this tab next becomes
+                // visible. Hidden documents must not queue renders on win->ctrl.
+                tab->canvasRc = {};
+            }
+        }
+    }
+}
+
+void Mo::setSeamlessContinuous(MainWindow* win, bool enabled) {
+    gGlobalPrefs->seamlessContinuous = enabled;
+    auto dm = win ? win->AsFixed() : nullptr;
+    if (enabled && dm && !dm->InPresentation() && dm->GetDisplayMode() != DisplayMode::Continuous) {
+        auto anchor = dm->GetScrollState();
+        SwitchToDisplayMode(win, DisplayMode::Continuous);
+        if (anchor.x >= 0 || anchor.y >= 0) dm->SetScrollState(anchor);
+    }
+    RefreshDocumentSpacing();
+}
+
 // refresh the preferences when a different MoPDF process saves them
 // or if they are edited by the user using a text editor
 static void ReloadSettings() {
@@ -513,6 +523,10 @@ static void ReloadSettings() {
 
     const char* uiLanguage = str::DupTemp(gGlobalPrefs->uiLanguage);
     bool showToolbar = gGlobalPrefs->showToolbar;
+    bool floatingToolbar = gGlobalPrefs->floatingToolbar;
+    bool seamless = gGlobalPrefs->seamlessContinuous;
+    Size fixedGap = gGlobalPrefs->fixedPageUI.pageSpacing;
+    Size comicGap = gGlobalPrefs->comicBookUI.pageSpacing;
 
     gFileHistory.UpdateStatesSource(nullptr);
     CleanUpSettings();
@@ -533,18 +547,23 @@ static void ReloadSettings() {
     }
 
     for (MainWindow* win : gWindows) {
-        if (gGlobalPrefs->showToolbar != showToolbar) {
+        if (gGlobalPrefs->showToolbar != showToolbar || gGlobalPrefs->floatingToolbar != floatingToolbar) {
             ShowOrHideToolbar(win);
         }
         UpdateFavoritesTree(win);
         UpdateControlsColors(win);
     }
 
+    if (gGlobalPrefs->seamlessContinuous != seamless || gGlobalPrefs->fixedPageUI.pageSpacing != fixedGap ||
+        gGlobalPrefs->comicBookUI.pageSpacing != comicGap) {
+        RefreshDocumentSpacing();
+    }
     UpdateDocumentColors();
     UpdateFixedPageScrollbarsVisibility();
 }
 
 void CleanUpSettings() {
+    CancelScheduledSave();
     DeleteGlobalPrefs(gGlobalPrefs);
     gGlobalPrefs = nullptr;
 }

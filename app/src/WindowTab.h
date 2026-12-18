@@ -55,13 +55,16 @@ struct WindowTab {
 
     bool hideAnnotations = false;
 
-    // Keep the active pen and uncommitted gesture local to this tab.
+    // Active tools are local. Freeze the shared defaults at pointer-down so
+    // a settings reload cannot change the ink halfway through a gesture.
     struct PaperTools {
         enum Shape { Arrow, Line, Rectangle, Ellipse, Note };
         Shape shape = Arrow;
         int mode = 0;
-        unsigned marker = 0xffe24e, pen = 0x2964dc;
-        int markerWidth = 14, penWidth = 3;
+        struct Brush {
+            unsigned rgb;
+            int width, opacity;
+        } brush{};
         int page = 0;
         bool selecting = false;
         unsigned eraseBatch = 0;

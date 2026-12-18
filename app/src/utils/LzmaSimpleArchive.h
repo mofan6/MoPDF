@@ -22,6 +22,8 @@ struct SimpleArchive {
 };
 
 bool ParseSimpleArchive(const u8* archiveHeader, size_t dataLen, SimpleArchive* archiveOut);
+bool Decompress(const u8* compressed, size_t compressedSize, u8* uncompressed, size_t uncompressedSize,
+                Allocator* allocator = nullptr);
 int GetIdxFromName(SimpleArchive* archive, const char* name);
 u8* GetFileDataByIdx(SimpleArchive* archive, int idx, Allocator* allocator);
 u8* GetFileDataByName(SimpleArchive* archive, const char* fileName, Allocator* allocator);

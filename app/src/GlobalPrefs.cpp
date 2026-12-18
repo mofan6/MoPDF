@@ -47,7 +47,14 @@ void DeleteFavorite(Favorite* fav) {
 }
 
 GlobalPrefs* NewGlobalPrefs(const char* data) {
-    return (GlobalPrefs*)DeserializeStruct(&gGlobalPrefsInfo, data);
+    auto prefs = (GlobalPrefs*)DeserializeStruct(&gGlobalPrefsInfo, data);
+    // Existing profiles without these two keys predate the floating toolbar
+    // and seamless view. Keep their layout on upgrade.
+    if (str::IsEmpty(data)) {
+        prefs->floatingToolbar = true;
+        prefs->seamlessContinuous = true;
+    }
+    return prefs;
 }
 
 // prevData is used to preserve fields that exists in prevField but not in GlobalPrefs

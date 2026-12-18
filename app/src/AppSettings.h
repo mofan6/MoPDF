@@ -14,10 +14,16 @@ extern bool gDontSaveSettings;
 extern Vec<SessionData*>* gInitialSessionData;
 
 TempStr GetSettingsPathTemp();
+bool UsesPortableSettingsFile();
 TempStr GetSettingsFileNameTemp();
 
 bool LoadSettings();
 bool SaveSettings();
+void ScheduleSaveSettings();
+struct MainWindow;
+namespace Mo {
+void setSeamlessContinuous(MainWindow* win, bool enabled);
+}
 void CleanUpSettings();
 void RegisterSettingsForFileChanges();
 void UnregisterSettingsForFileChanges();

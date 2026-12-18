@@ -7,6 +7,7 @@
 #include <dwrite_3.h>
 #pragma pop_macro("NTDDI_VERSION")
 #include <wrl/client.h>
+#include <wrl/implements.h>
 #include <wincodec.h>
 #pragma comment(lib,"D2d1.lib")
 #pragma comment(lib,"Dwrite.lib")
@@ -15,21 +16,27 @@ namespace Mo {
 using Microsoft::WRL::ComPtr;
 // Resource 402 is the actual 500-weight binary. A process-local collection
 // prevents Windows picking the user's installed Regular or Black for Medium.
+// Supplying the owner to DirectWrite avoids a second full-size font copy.
+struct FaceData final : Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IUnknown> {
+    ByteSlice bytes=LoadDataResource(402);
+    ~FaceData(){bytes.Free();}
+};
 struct UiTypeface {
-    HANDLE gdi=nullptr;void* bytes=nullptr;DWORD length=0;
+    HANDLE gdi=nullptr;
+    ComPtr<FaceData> data;
     ComPtr<IDWriteFactory5> factory;
     ComPtr<IDWriteInMemoryFontFileLoader> loader;
     ComPtr<IDWriteFontCollection1> collection;
     wchar_t family[128]=L"HarmonyOS Sans SC";
     int selectedWeight=0;
     void init(IDWriteFactory* base){
-        if(!base||!bytes||FAILED(base->QueryInterface(IID_PPV_ARGS(&factory))))return;
+        if(!base||!data||data->bytes.empty()||FAILED(base->QueryInterface(IID_PPV_ARGS(&factory))))return;
         if(FAILED(factory->CreateInMemoryFontFileLoader(&loader))||
            FAILED(factory->RegisterFontFileLoader(loader.Get())))return;
         ComPtr<IDWriteFontFile> file;
         ComPtr<IDWriteFontSetBuilder1> builder;
         ComPtr<IDWriteFontSet> set;
-        if(FAILED(loader->CreateInMemoryFontFileReference(factory.Get(),bytes,length,nullptr,&file))||
+        if(FAILED(loader->CreateInMemoryFontFileReference(factory.Get(),data->bytes.data(),data->bytes.Size(),data.Get(),&file))||
            FAILED(factory->CreateFontSetBuilder(&builder))||FAILED(builder->AddFontFile(file.Get()))||
            FAILED(builder->CreateFontSet(&set))||FAILED(factory->CreateFontCollectionFromFontSet(set.Get(),&collection)))return;
         ComPtr<IDWriteFontFamily> fam;
@@ -46,20 +53,21 @@ struct UiTypeface {
         if(factory&&loader)factory->UnregisterFontFileLoader(loader.Get());
         loader.Reset();factory.Reset();
         if(gdi)RemoveFontMemResourceEx(gdi);
+        gdi=nullptr;
         delete uiPrivate;uiPrivate=nullptr;
+        data.Reset();
     }
 };
 static UiTypeface uiFont;
 void registerFace(){
-    auto module=GetModuleHandleW(nullptr);
-    auto r=FindResourceW(module,MAKEINTRESOURCEW(402),RT_RCDATA);
-    if(!r)return;
-    uiFont.bytes=LockResource(LoadResource(module,r));uiFont.length=SizeofResource(module,r);
-    if(!uiFont.bytes||!uiFont.length)return;
+    if(uiFont.data)return;
+    uiFont.data=Microsoft::WRL::Make<FaceData>();
+    if(!uiFont.data||uiFont.data->bytes.empty())return;
+    const auto& bytes=uiFont.data->bytes;
     DWORD count=0;
-    uiFont.gdi=AddFontMemResourceEx(uiFont.bytes,uiFont.length,nullptr,&count);
+    uiFont.gdi=AddFontMemResourceEx(bytes.data(),bytes.Size(),nullptr,&count);
     uiPrivate=new gp::PrivateFontCollection;
-    uiPrivate->AddMemoryFont(uiFont.bytes,uiFont.length);
+    uiPrivate->AddMemoryFont(bytes.data(),bytes.Size());
 }
 struct GlyphTile {
     std::wstring label;

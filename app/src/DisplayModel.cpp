@@ -211,6 +211,10 @@ bool DisplayModel::GetDisplayR2L() const {
     return displayR2L;
 }
 
+bool DisplayModel::IsComic() const {
+    return engineType == kindEngineComicBooks || engineType == kindEngineImageDir;
+}
+
 void DisplayModel::RepaintDisplay() {
     cb->Repaint();
 }
@@ -288,6 +292,41 @@ static int LastPageInARowNo(int pageNo, int columns, bool showCover, int pageCou
     return std::min(lastPageNo, pageCount);
 }
 
+Size DisplayModel::LayoutPageSpacing() const {
+    // Keep the configured gaps intact for facing/book layouts and when the user
+    // switches back. A hand-edited zero gap should also suppress page edges.
+    Size gap = engine->IsImageCollection() ? gGlobalPrefs->comicBookUI.pageSpacing : gGlobalPrefs->fixedPageUI.pageSpacing;
+    bool join = displayMode == DisplayMode::Continuous && !inPresentation &&
+                (gGlobalPrefs->seamlessContinuous || gap.dy == 0);
+#ifdef DRAW_PAGE_SHADOWS
+    gap.dx += 4;
+    gap.dy += 4;
+#endif
+    if (join) gap.dy = 0;
+    return gap;
+}
+
+bool DisplayModel::IsSeamlessContinuous() const {
+    return displayMode == DisplayMode::Continuous && !inPresentation && pageSpacing.dy == 0;
+}
+
+void DisplayModel::RefreshPageSpacing() {
+    if (!pagesInfo || !IsValidZoom(zoomVirtual) || pageSpacing == LayoutPageSpacing()) return;
+    // Pin the page being read instead of its document-wide pixel offset. This
+    // also keeps a partial first row or a rotated, fit-content page in place.
+    int page = CurrentPageNo();
+    PageInfo* anchor = GetPageInfo(page);
+    if (!anchor) return;
+    Rect old = anchor->pageOnScreen;
+    Relayout(zoomVirtual, rotation);
+    int top = old.dy ? MulDiv(old.y, anchor->pos.dy, old.dy) : old.y;
+    viewPort.y = limitValue(anchor->pos.y - top, 0, canvasSize.dy - viewPort.dy);
+    RecalcVisibleParts();
+    RenderVisibleParts();
+    cb->PageNoChanged(this, CurrentPageNo());
+    RepaintDisplay();
+}
+
 // must call SetInitialViewSettings() after creation
 DisplayModel::DisplayModel(EngineBase* engine, DocControllerCallback* cb) : DocController(cb) {
     this->engine = engine;
@@ -296,18 +335,15 @@ DisplayModel::DisplayModel(EngineBase* engine, DocControllerCallback* cb) : DocC
 
     if (!engine->IsImageCollection()) {
         windowMargin = gGlobalPrefs->fixedPageUI.windowMargin;
-        pageSpacing = gGlobalPrefs->fixedPageUI.pageSpacing;
     } else {
         windowMargin = gGlobalPrefs->comicBookUI.windowMargin;
-        pageSpacing = gGlobalPrefs->comicBookUI.pageSpacing;
     }
+    pageSpacing = LayoutPageSpacing();
 #ifdef DRAW_PAGE_SHADOWS
     windowMargin.top += 3;
     windowMargin.bottom += 5;
     windowMargin.right += 3;
     windowMargin.left += 1;
-    pageSpacing.dx += 4;
-    pageSpacing.dy += 4;
 #endif
 
     textCache = new DocumentTextCache(engine);
@@ -338,6 +374,20 @@ PageInfo* DisplayModel::GetPageInfo(int pageNo) const {
     return &(pagesInfo[pageNo - 1]);
 }
 
+// Resolve "Automatic" the same way on first open and when changing reading preferences.
+static DisplayMode ResolveLayout(DisplayMode mode, PageLayout layout) {
+    if (mode != DisplayMode::Automatic) return mode;
+    if (gGlobalPrefs->seamlessContinuous) return DisplayMode::Continuous;
+    switch (layout.type) {
+        case PageLayout::Type::Facing:
+            return layout.nonContinuous ? DisplayMode::Facing : DisplayMode::ContinuousFacing;
+        case PageLayout::Type::Book:
+            return layout.nonContinuous ? DisplayMode::BookView : DisplayMode::ContinuousBookView;
+        default:
+            return layout.nonContinuous ? DisplayMode::SinglePage : DisplayMode::Continuous;
+    }
+}
+
 // Call this before the first Relayout
 void DisplayModel::SetInitialViewSettings(DisplayMode newDisplayMode, int newStartPage, Size viewPort, int screenDPI) {
     totalViewPortSize = viewPort;
@@ -346,32 +396,9 @@ void DisplayModel::SetInitialViewSettings(DisplayMode newDisplayMode, int newSta
         startPage = newStartPage;
     }
 
-    displayMode = newDisplayMode;
-    presDisplayMode = newDisplayMode;
-    PageLayout layout = engine->preferredLayout;
-    if (DisplayMode::Automatic == displayMode) {
-        switch (layout.type) {
-            case PageLayout::Type::Single:
-                displayMode = DisplayMode::Continuous;
-                if (layout.nonContinuous) {
-                    displayMode = DisplayMode::SinglePage;
-                }
-                break;
-            case PageLayout::Type::Facing:
-                displayMode = DisplayMode::ContinuousFacing;
-                if (layout.nonContinuous) {
-                    displayMode = DisplayMode::Facing;
-                }
-                break;
-            case PageLayout::Type::Book:
-                displayMode = DisplayMode::ContinuousBookView;
-                if (layout.nonContinuous) {
-                    displayMode = DisplayMode::BookView;
-                }
-                break;
-        }
-    }
-    displayR2L = layout.r2l;
+    displayMode = ResolveLayout(newDisplayMode, engine->preferredLayout);
+    presDisplayMode = displayMode;
+    displayR2L = engine->preferredLayout.r2l;
     BuildPagesInfo();
 }
 
@@ -673,6 +700,7 @@ void DisplayModel::Relayout(float newZoomVirtual, int newRotation) {
     }
 
     rotation = NormalizeRotation(newRotation);
+    pageSpacing = LayoutPageSpacing();
 
     bool needHScroll = false;
     bool needVScroll = !gGlobalPrefs->fixedPageUI.hideScrollbars && gGlobalPrefs->scrollbarInSinglePage &&
@@ -1285,7 +1313,9 @@ void DisplayModel::GoToPage(int pageNo, int scrollY, bool addNavPt, int scrollX,
     viewPort.y = scrollY;
     // Move the next page to the top (unless the remaining pages fit onto a single screen)
     if (IsContinuous(GetDisplayMode())) {
-        viewPort.y = pageInfo->pos.y - windowMargin.top + scrollY;
+        // A top margin at an interior seam would expose the previous page's tail.
+        int margin = IsSeamlessContinuous() && pageNo > 1 ? 0 : windowMargin.top;
+        viewPort.y = pageInfo->pos.y - margin + scrollY;
     }
 
     viewPort.x = limitValue(viewPort.x, 0, canvasSize.dx - viewPort.dx);
@@ -1294,11 +1324,15 @@ void DisplayModel::GoToPage(int pageNo, int scrollY, bool addNavPt, int scrollX,
     RecalcVisibleParts();
     if (preview) return; // WM_PAINT uses cached pages. Commit and notify once at rest.
     RenderVisibleParts();
-    cb->PageNoChanged(this, pageNo);
+    // A scrolled anchor can be just a sliver of the preceding page after
+    // moving the toolbar. Match the page shown by the reading progress bar.
+    bool offset = scrollY > 0 && displayMode == DisplayMode::Continuous && zoomVirtual != kZoomFitContent;
+    cb->PageNoChanged(this, offset ? CurrentPageNo() : pageNo);
     RepaintDisplay();
 }
 
 void DisplayModel::SetDisplayMode(DisplayMode newDisplayMode, bool keepContinuous) {
+    newDisplayMode = ResolveLayout(newDisplayMode, engine->preferredLayout);
     if (keepContinuous && IsContinuous(displayMode)) {
         switch (newDisplayMode) {
             case DisplayMode::SinglePage:
@@ -1867,8 +1901,10 @@ void DisplayModel::SetScrollState(const ScrollState& state, bool preview) {
     if (gLogScrollState) {
         logf("SetScrollState: page: %d, pos: %d,%d\n", state.page, (int)state.x, (int)state.y);
     }
-    // must have both GoToPage() calls
-    GoToPage(state.page, 0, false, -1, preview);
+    // Resolve the anchor first, without rendering or announcing it as a
+    // page change when we are about to restore a partial page.
+    bool partial = displayMode == DisplayMode::Continuous && state.y >= 0 && zoomVirtual != kZoomFitContent;
+    GoToPage(state.page, 0, false, -1, preview || partial);
     // Bail out, if the page wasn't scrolled
     if (state.x < 0 && state.y < 0) {
         if (gLogScrollState) {

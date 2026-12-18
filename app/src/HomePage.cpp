@@ -7,6 +7,7 @@
 #include "utils/Dpi.h"
 #include "utils/FileUtil.h"
 #include "utils/WinUtil.h"
+#include "utils/ZipUtil.h"
 #include "utils/SquareTreeParser.h"
 
 #include "wingui/UIModels.h"
@@ -393,9 +394,10 @@ static void OpenAboutLink(HWND hwnd, int link) {
         const char* notices = path::JoinTemp(dir, "MoPDF-NOTICES.txt");
         str::Str content;
         for (int id : {403, 404, 405, 406, 407, 408}) {
-            LoadedDataResource resource{};
-            if (!LockDataResource(id, &resource)) return;
-            content.Append((const char*)resource.data, resource.dataSize);
+            auto resource = LoadDataResource(id);
+            if (resource.empty()) return;
+            content.Append((const char*)resource.data(), resource.Size());
+            resource.Free();
             content.Append("\r\n\r\n");
         }
         if (file::WriteFile(notices, content.AsByteSlice())) LaunchFileShell(notices);

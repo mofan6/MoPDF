@@ -7,12 +7,45 @@
 
 #include "utils/ByteWriter.h"
 #include "utils/ScopedWin.h"
+#include "utils/WinUtil.h"
 #include "utils/DirIter.h"
 #include "utils/FileUtil.h"
 
 extern "C" {
 #include <unarr.h>
 #include <zlib.h>
+}
+
+// Packed resources are built by build-mopdf.py. The regular Visual Studio
+// projects can still embed the original files directly.
+ByteSlice UnpackReaderData(const u8* src, int len) {
+    if (!src || len <= 0) return {};
+    if (len < 4 || memcmp(src, "MoZ1", 4)) return ByteSlice(src, len).Clone();
+    if (len <= 8) return {};
+    u32 size;
+    memcpy(&size, src + 4, sizeof(size));
+    if (!size || size > 64 * 1024 * 1024) return {};
+    z_stream z{};
+    z.next_in = (Bytef*)src + 8;
+    z.avail_in = len - 8;
+    if (inflateInit(&z) != Z_OK) return {};
+    auto data = (u8*)malloc(size + 1);
+    z.next_out = data;
+    z.avail_out = size;
+    bool ok = data && inflate(&z, Z_FINISH) == Z_STREAM_END && z.total_out == size && !z.avail_in;
+    inflateEnd(&z);
+    if (!ok) {
+        free(data);
+        return {};
+    }
+    data[size] = 0;
+    return {data, size};
+}
+
+ByteSlice LoadDataResource(int resId) {
+    LoadedDataResource res{};
+    if (!LockDataResource(resId, &res)) return {};
+    return UnpackReaderData(res.data, res.dataSize);
 }
 
 /***** ZipCreator *****/

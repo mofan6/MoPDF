@@ -6,7 +6,6 @@
 #include "utils/WinUtil.h"
 #include "utils/ScopedWin.h"
 #include "utils/Dpi.h"
-#include "utils/UITask.h"
 
 #include "wingui/UIModels.h"
 #include "wingui/Layout.h"
@@ -23,10 +22,6 @@
 #include "Theme.h"
 
 #include "utils/Log.h"
-
-using Gdiplus::Graphics;
-using Gdiplus::Pen;
-using Gdiplus::SolidBrush;
 
 // defined in MainWindow.cpp
 HWND GetHwndForNotification();
@@ -49,6 +44,7 @@ constexpr int kTopLeftMargin = 8;
 
 constexpr UINT_PTR kNotifTimerTimeoutId = 1;
 constexpr UINT_PTR kNotifTimerDelayId = 2;
+constexpr UINT kNotifDismiss = WM_APP + 0x4d4e;
 
 struct NotificationWnd : Wnd {
     NotificationWnd() = default;
@@ -61,6 +57,8 @@ struct NotificationWnd : Wnd {
     LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) override;
 
     void UpdateMessage(const char* msg, int timeoutMs = 0, bool highlight = false);
+    void RequestDismiss(bool clicked);
+    void Dismiss();
 
     bool HasProgress() const { return progressPerc >= 0; }
     void Layout(const char* message);
@@ -75,17 +73,12 @@ struct NotificationWnd : Wnd {
     // there can only be a single notification of a given group
     Kind groupId = nullptr;
 
-    // to reduce flicker, we might ask the window to shrink the size less often
-    // (notifcation windows are only shrunken if by less than factor shrinkLimit)
-    float shrinkLimit = 1.0f;
-
     int progressPerc = -1;
-    int delayInMs = 0;
     UINT_PTR delayTimerId = 0;
+    UINT_PTR pendingDismiss = 0;
+    bool closeRequested = false;
 
-    Rect rTxt;
     Rect rClose;
-    Rect rProgress;
     int preferredWidth=0;
 };
 
@@ -166,32 +159,18 @@ static void NotifsRemoveNotification(NotificationWnd* wnd) {
         gNotifs[pos] = gNotifs[gNotifsCount];
     }
     gNotifs[gNotifsCount] = nullptr;
-    RelayoutNotifications(wnd->hwnd);
+    if (wnd->hwnd) RelayoutNotifications(wnd->hwnd);
     delete wnd;
 }
 
-int GetWndX(NotificationWnd* wnd) {
-    Rect rect = WindowRect(wnd->hwnd);
-    rect = MapRectToWindow(rect, HWND_DESKTOP, GetParent(wnd->hwnd));
-    return rect.x;
-}
-
 NotificationWnd::~NotificationWnd() {
-    if (delayTimerId != 0) {
-        KillTimer(hwnd, delayTimerId);
-        delayTimerId = 0;
-    }
+    if (hwnd && delayTimerId) KillTimer(hwnd, delayTimerId);
 }
 
 HWND NotificationWnd::Create(const NotificationCreateArgs& args) {
     highlight = args.warning;
     noClose = args.noClose;
     ReportIf(noClose && args.timeoutMs <= 0);
-    shrinkLimit = args.shrinkLimit;
-    if (shrinkLimit < 0.2f) {
-        ReportIf(shrinkLimit < 0.2f);
-        shrinkLimit = 1.f;
-    }
     if (args.onRemoved.IsValid()) {
         wndRemovedCb = args.onRemoved;
     } else {
@@ -221,11 +200,11 @@ HWND NotificationWnd::Create(const NotificationCreateArgs& args) {
 
     Layout(args.msg);
     Mo::toast(hwnd);
-    delayInMs = args.delayInMs;
-    if (delayInMs > 0) {
+    if (args.delayInMs > 0) {
         // create hidden, will show after delay
-        delayTimerId = SetTimer(hwnd, kNotifTimerDelayId, delayInMs, nullptr);
-    } else {
+        delayTimerId = SetTimer(hwnd, kNotifTimerDelayId, args.delayInMs, nullptr);
+    }
+    if (!delayTimerId) {
         ShowWindow(hwnd, SW_SHOW);
         if (timeoutMs != 0) {
             SetTimer(hwnd, kNotifTimerTimeoutId, timeoutMs, nullptr);
@@ -241,11 +220,9 @@ int CalcPerc(int current, int total) {
     if (total <= 0) {
         total = 1;
     }
-    int perc = limitValue(100 * current / total, 0, 100);
-    return perc;
+    return (int)(100LL * limitValue(current, 0, total) / total);
 }
 
-constexpr int kCloseLeftMargin = 16;
 constexpr int kProgressDy = 5;
 
 void NotificationWnd::Layout(const char* message) {
@@ -261,7 +238,6 @@ void NotificationWnd::Layout(const char* message) {
     int padY = DpiScale(hwnd, 10);
     int dx = padX + szText.dx + padX + DpiScale(hwnd,26);
     int dy = padY + szText.dy + padY;
-    rTxt = {padX, padY, szText.dx, szText.dy};
     if (!noClose) {
         int closeDx = DpiScale(hwnd, 16);
         int leftMargin = DpiScale(hwnd, 4);
@@ -273,7 +249,6 @@ void NotificationWnd::Layout(const char* message) {
         dx += padX;
     }
     int progressDy = DpiScale(hwnd, kProgressDy);
-    rProgress = {padX, dy, szText.dx, progressDy};
     if (HasProgress()) {
         dy += padY + progressDy + padY;
     }
@@ -285,19 +260,6 @@ void NotificationWnd::Layout(const char* message) {
         rClose.x += diff;
         dx = rCurr.dx;
     }
-#if 0
-    if (dy < rCurr.dy) {
-        dy = rCurr.dy;
-    }
-#endif
-#if 0
-    if (wnd->shrinkLimit < 1.0f) {
-        Rect rcOrig = ClientRect(wnd->hwnd);
-        if (rMsg.dx < rcOrig.dx && rMsg.dx > rcOrig.dx * wnd->shrinkLimit) {
-            rMsg.dx = rcOrig.dx;
-        }
-    }
-#endif
 
     // y-center close
     if (!noClose) {
@@ -327,19 +289,21 @@ void NotificationWnd::Layout(const char* message) {
     }
 }
 
-// TODO: figure out why it flickers
 void NotificationWnd::OnPaint(HDC hdcIn, PAINTSTRUCT* ps) {
     Mo::paintToast(hwnd,hdcIn,ToWStrTemp(HwndGetTextTemp(hwnd)),HasProgress()?progressPerc:-1,rClose.x,noClose,highlight);
 }
 
 void NotificationWnd::UpdateMessage(const char* msg, int timeoutMs, bool highlight) {
+    // A refreshed notification supersedes an expired timeout, never a user click.
+    if (!closeRequested) pendingDismiss = 0;
+    if (this->timeoutMs && !timeoutMs) KillTimer(hwnd, kNotifTimerTimeoutId);
     HwndSetText(hwnd, msg);
     this->highlight = highlight;
     this->timeoutMs = timeoutMs;
     HwndSetRtl(hwnd, IsUIRtl());
     Layout(msg);
     HwndRepaintNow(hwnd);
-    if (timeoutMs != 0) {
+    if (timeoutMs != 0 && !delayTimerId) {
         SetTimer(hwnd, kNotifTimerTimeoutId, timeoutMs, nullptr);
     }
 }
@@ -354,16 +318,25 @@ bool UpdateNotificationProgress(NotificationWnd* wnd, const char* msg, int perc)
     return true;
 }
 
-static void NotifRemove(NotificationWnd* wnd) {
-    wnd->wndRemovedCb.Call(wnd);
+void NotificationWnd::RequestDismiss(bool clicked) {
+    // Never queue a raw pointer. A completed job can remove its notification
+    // before the posted message runs, and even the HWND can be reused.
+    static UINT_PTR nextTicket = 0;
+    closeRequested |= clicked;
+    if (pendingDismiss) return;
+    if (!++nextTicket) ++nextTicket;
+    if (PostMessageW(hwnd, kNotifDismiss, nextTicket, 0)) pendingDismiss = nextTicket;
 }
 
-static void NotifDelete(NotificationWnd* wnd) {
-    delete wnd;
+void NotificationWnd::Dismiss() {
+    if (NotificationIndexOf(this) < 0) return;
+    auto remove = wndRemovedCb;
+    remove.Call(this); // May destroy this window.
 }
 
 void NotificationWnd::OnTimer(UINT_PTR timerId) {
     if (timerId == kNotifTimerDelayId) {
+        if (!delayTimerId) return;
         // delay elapsed, now show the notification
         KillTimer(hwnd, delayTimerId);
         delayTimerId = 0;
@@ -375,18 +348,26 @@ void NotificationWnd::OnTimer(UINT_PTR timerId) {
         }
         return;
     }
-    ReportIf(kNotifTimerTimeoutId != timerId);
-    // TODO a better way to delete myself
-    if (wndRemovedCb.IsValid()) {
-        auto fn = MkFunc0<NotificationWnd>(NotifRemove, this);
-        uitask::Post(fn, "TaskNotifOnTimerRemove");
-    } else {
-        auto fn = MkFunc0<NotificationWnd>(NotifDelete, this);
-        uitask::Post(fn, "TaskNotifOnTimerDelete");
-    }
+    if (timerId == kNotifTimerTimeoutId && timeoutMs) RequestDismiss(false);
 }
 
 LRESULT NotificationWnd::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == kNotifDismiss) {
+        if (wp && wp == pendingDismiss) Dismiss();
+        return 0;
+    }
+    if (msg == WM_CLOSE) {
+        RequestDismiss(true);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        // Parent destruction bypasses RemoveNotification. Detach first so a
+        // removal callback cannot destroy the same native window recursively.
+        auto result = WndProcDefault(hwnd, msg, wp, lp);
+        Cleanup();
+        Dismiss();
+        return result;
+    }
     if (WM_SETCURSOR == msg && !noClose) {
         Point pt = HwndGetCursorPos(hwnd);
         if (!pt.IsEmpty() && rClose.Contains(pt)) {
@@ -414,17 +395,10 @@ LRESULT NotificationWnd::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
-    if (WM_LBUTTONUP) {
+    if (msg == WM_LBUTTONUP) {
         Point pt = Point(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         if (!noClose && rClose.Contains(pt)) {
-            // TODO a better way to delete myself
-            if (wndRemovedCb.IsValid()) {
-                auto fn = MkFunc0<NotificationWnd>(NotifRemove, this);
-                uitask::Post(fn, "TaskNotifWndProcRemove");
-            } else {
-                auto fn = MkFunc0<NotificationWnd>(NotifDelete, this);
-                uitask::Post(fn, "TaskNotifWndProcDelete");
-            }
+            RequestDismiss(true);
             return 0;
         }
     }
@@ -524,6 +498,7 @@ NotificationWnd* ShowWarningNotification(HWND hwndParent, const char* msg, int t
 }
 
 void NotificationUpdateMessage(NotificationWnd* wnd, const char* msg, int timeoutMs, bool highlight) {
+    if (NotificationIndexOf(wnd) < 0) return;
     wnd->progressPerc = -1;
     wnd->UpdateMessage(msg, timeoutMs, highlight);
 }

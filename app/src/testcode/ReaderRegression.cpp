@@ -1,10 +1,13 @@
 // Run with python build-mopdf.py --test-reader. The save test creates its
 // own temporary destination. No user settings, document or printer is used.
+#include <mupdf/fitz.h>
 #include "utils/BaseUtil.h"
 #include <string_view>
 #include "utils/FileUtil.h"
 #include "utils/ScopedWin.h"
 #include "utils/WinUtil.h"
+#include "utils/ZipUtil.h"
+#include "utils/LzmaSimpleArchive.h"
 #include "wingui/UIModels.h"
 #include "Settings.h"
 #include "DisplayMode.h"
@@ -27,6 +30,47 @@ static void Check(bool passed, int line) {
     exit(1);
 }
 #define CHECK(x) Check(!!(x), __LINE__)
+
+static void TestReaderAssets() {
+    // build-mopdf.py runs this executable from vs2022. Compare the bytes
+    // consumed by the application, not just the intermediate build products.
+    auto checkResource = [](int id, const char* path) {
+        auto raw = file::ReadFile(path);
+        auto unpacked = LoadDataResource(id);
+        CHECK(!raw.empty() && !unpacked.empty() && raw.size() == unpacked.size());
+        CHECK(!memcmp(raw.data(), unpacked.data(), raw.size()) && unpacked.data()[raw.size()] == 0);
+        unpacked.Free();
+        raw.Free();
+    };
+    checkResource(402, "../gfx/HarmonyOS_Sans_SC_Medium.ttf");
+    checkResource(2, "../translations/translations-good.txt");
+    checkResource(404, "../COPYING");
+    LoadedDataResource packed{};
+    CHECK(LockDataResource(402, &packed));
+    CHECK(UnpackReaderData(packed.data, packed.dataSize - 1).empty());
+    int len = 0, index = -1;
+    auto cjk = fz_lookup_cjk_font(nullptr, FZ_ADOBE_GB, &len, &index);
+    auto font = file::ReadFile("../mupdf/resources/fonts/droid/DroidSansFallbackFull.ttf");
+    CHECK(cjk && index == 0 && len == font.Size() && !memcmp(cjk, font.data(), len));
+    CHECK(cjk == fz_lookup_cjk_font(nullptr, FZ_ADOBE_JAPAN, &len, &index) && len == font.Size());
+    font.Free();
+    CHECK(fz_lookup_base14_font(nullptr, "Helvetica", &len) && len > 0);
+
+    // Test the cold path even if PDFium is already cached on the machine.
+    LoadedDataResource runtime{};
+    CHECK(LockDataResource(409, &runtime) && runtime.dataSize > 36);
+    u32 size;
+    memcpy(&size, runtime.data, sizeof(size));
+    CHECK(size && size <= 64 * 1024 * 1024);
+    ScopedMem<u8> dll(AllocArray<u8>(size));
+    CHECK(dll.Get() && lzma::Decompress(runtime.data + 36, runtime.dataSize - 36, dll.Get(), size));
+    fz_sha256 sha;
+    u8 digest[32];
+    fz_sha256_init(&sha);
+    fz_sha256_update(&sha, dll.Get(), size);
+    fz_sha256_final(&sha, digest);
+    CHECK(!memcmp(digest, runtime.data + 4, 32));
+}
 
 struct ProbeCookie : AbortCookie {
     bool* freed;
@@ -59,6 +103,148 @@ static const char sample[] =
     "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>\nendobj\n"
     "xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n"
     "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n203\n%%EOF\n";
+
+// Mixed page sizes, with a document preference for facing pages.
+static const char joinedSample[] =
+    "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /PageLayout /TwoColumnLeft >>\nendobj\n"
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>\nendobj\n"
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 163 277] /Resources << >> >>\nendobj\n"
+    "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 211 243] /Resources << >> >>\nendobj\n"
+    "5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 182 287] /Resources << >> >>\nendobj\n"
+    "xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000085 00000 n \n0000000154 00000 n \n"
+    "0000000242 00000 n \n0000000330 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n418\n%%EOF\n";
+
+struct LayoutProbe : DocControllerCallback {
+    int reportedPage = 0;
+    void PageNoChanged(DocController*, int pageNo) override { reportedPage = pageNo; }
+    void ZoomChanged(DocController*, float) override {}
+    void GotoLink(IPageDestination*) override {}
+    void Repaint() override {}
+    void RequestRendering(int) override {}
+    void CleanUp(DisplayModel*) override {}
+    void RenderThumbnail(DisplayModel*, Size, const OnBitmapRendered*) override {}
+    void FocusFrame(bool) override {}
+    void SaveDownload(const char*, const ByteSlice&) override {}
+};
+
+static void TestPreferenceMemory() {
+    auto prefs = NewGlobalPrefs(nullptr);
+    CHECK(prefs->showToolbar && prefs->floatingToolbar && prefs->seamlessContinuous);
+    CHECK(prefs->floatingToolbarX == .5f && prefs->floatingToolbarY == 1.f && !prefs->floatingToolbarCollapsed);
+    auto& a = prefs->annotations;
+    CHECK(a.markerColor == 0xffe24e && a.markerWidth == 14 && a.markerOpacity == 108);
+    CHECK(a.penColor == 0x2964dc && a.penWidth == 3 && a.penOpacity == 255 && a.toolShape == 0);
+    auto& p = prefs->printerDefaults;
+    CHECK(str::IsEmpty(p.printerName) && str::Eq(p.printScale, "shrink"));
+    CHECK(!p.paperSize && !p.paperWidth && !p.paperHeight && !p.orientation);
+
+    prefs->floatingToolbar = prefs->seamlessContinuous = false;
+    prefs->floatingToolbarX = .125f;
+    prefs->floatingToolbarY = .75f;
+    prefs->floatingToolbarCollapsed = true;
+    a.markerColor = 0x74c69d;
+    a.markerWidth = 10;
+    a.markerOpacity = 64;
+    a.penColor = 0x9259bb;
+    a.penWidth = 5;
+    a.penOpacity = 191;
+    a.toolShape = 2;
+    str::ReplaceWithCopy(&p.printerName, "测试 Printer A");
+    str::ReplaceWithCopy(&p.printScale, "fit");
+    p.paperSize = DMPAPER_A4;
+    p.paperWidth = 2100;
+    p.paperHeight = 2970;
+    p.orientation = DMORIENT_LANDSCAPE;
+    auto bytes = SerializeGlobalPrefs(prefs, nullptr);
+    DeleteGlobalPrefs(prefs);
+    auto restored = NewGlobalPrefs(bytes);
+    bytes.Free();
+    CHECK(!restored->floatingToolbar && !restored->seamlessContinuous);
+    CHECK(restored->floatingToolbarX == .125f && restored->floatingToolbarY == .75f && restored->floatingToolbarCollapsed);
+    auto& ink = restored->annotations;
+    CHECK(ink.markerColor == 0x74c69d && ink.markerWidth == 10 && ink.markerOpacity == 64);
+    CHECK(ink.penColor == 0x9259bb && ink.penWidth == 5 && ink.penOpacity == 191 && ink.toolShape == 2);
+    auto& print = restored->printerDefaults;
+    CHECK(str::Eq(print.printerName, "测试 Printer A") && str::Eq(print.printScale, "fit"));
+    CHECK(print.paperSize == DMPAPER_A4 && print.paperWidth == 2100 && print.paperHeight == 2970);
+    CHECK(print.orientation == DMORIENT_LANDSCAPE);
+    DeleteGlobalPrefs(restored);
+}
+
+static void TestReadingLayout() {
+    auto original = gGlobalPrefs;
+    auto prefs = NewGlobalPrefs("ShowToolbar = true\nSmoothScroll = false\n");
+    CHECK(prefs->showToolbar && !prefs->floatingToolbar && !prefs->seamlessContinuous);
+    CHECK(prefs->rememberWindowPosition && !prefs->usePdfium);
+    prefs->rememberWindowPosition = false;
+    prefs->usePdfium = prefs->comicBookUI.cbxMangaMode = true;
+    prefs->floatingToolbar = prefs->seamlessContinuous = true;
+    prefs->fixedPageUI.pageSpacing = Size(7, 23);
+    auto bytes = SerializeGlobalPrefs(prefs, nullptr);
+    DeleteGlobalPrefs(prefs);
+    prefs = gGlobalPrefs = NewGlobalPrefs(bytes);
+    bytes.Free();
+    CHECK(prefs->floatingToolbar && prefs->seamlessContinuous && prefs->showToolbar && !prefs->smoothScroll);
+    CHECK(!prefs->rememberWindowPosition && prefs->usePdfium && prefs->comicBookUI.cbxMangaMode);
+    CHECK(prefs->fixedPageUI.pageSpacing == Size(7, 23));
+    {
+        auto engine = CreateEngineMupdfFromData(ByteSlice(joinedSample), "joined.pdf", nullptr);
+        CHECK(engine && engine->PageCount() == 3);
+        LayoutProbe probe;
+        DisplayModel dm(engine, &probe);
+        dm.SetInitialViewSettings(DisplayMode::Automatic, 1, Size(560, 300), 144);
+        CHECK(dm.GetDisplayMode() == DisplayMode::Continuous);
+        for (int angle : {0, 90, 180, 270}) {
+            for (float zoom : {85.5f, kZoomFitWidth, kZoomFitPage}) {
+                dm.Relayout(zoom, angle);
+                dm.RecalcVisibleParts();
+                CHECK(dm.IsSeamlessContinuous());
+                auto p1 = dm.GetPageInfo(1)->pageOnScreen;
+                auto p2 = dm.GetPageInfo(2)->pageOnScreen;
+                auto p3 = dm.GetPageInfo(3)->pageOnScreen;
+                CHECK(p1.y + p1.dy == p2.y && p2.y + p2.dy == p3.y);
+                int x = std::max(p1.x, p2.x);
+                CHECK(dm.GetPageNoByPoint(Point(x, p2.y - 1)) == 1);
+                CHECK(dm.GetPageNoByPoint(Point(x, p2.y)) == 2);
+            }
+        }
+        dm.Relayout(110.f, 0);
+        dm.GoToPage(2, false);
+        CHECK(dm.GetPageInfo(2)->pageOnScreen.y == 0);
+        dm.ScrollYBy(41, false);
+        prefs->seamlessContinuous = false;
+        dm.RefreshPageSpacing();
+        CHECK(dm.GetPageInfo(2)->pageOnScreen.y == -41);
+        CHECK(!dm.IsSeamlessContinuous() && dm.pageSpacing.dy == 23);
+        prefs->seamlessContinuous = true;
+        dm.RefreshPageSpacing();
+        CHECK(dm.GetPageInfo(2)->pageOnScreen.y == -41);
+        dm.ScrollYBy(dm.GetPageInfo(2)->pageOnScreen.dy - 71, false);
+        CHECK(dm.CurrentPageNo() == 3 && dm.GetScrollState().page == 2);
+        dm.UpdateViewPortSize(Size(560, 357), false);
+        CHECK(probe.reportedPage == 3 && dm.CurrentPageNo() == 3);
+        dm.SetDisplayMode(DisplayMode::ContinuousFacing);
+        CHECK(!dm.IsSeamlessContinuous() && dm.pageSpacing == Size(7, 23));
+        CHECK(!dm.IsComic() && !dm.GetDisplayR2L());
+        CHECK(dm.GetPageInfo(1)->pos.x < dm.GetPageInfo(2)->pos.x);
+        dm.SetDisplayR2L(true);
+        dm.Relayout(kZoomFitWidth, 0);
+        CHECK(dm.GetPageInfo(1)->pos.x > dm.GetPageInfo(2)->pos.x);
+        dm.SetDisplayR2L(false);
+        dm.SetDisplayMode(DisplayMode::Automatic);
+        CHECK(dm.IsSeamlessContinuous());
+        dm.SetInPresentation(true);
+        CHECK(!dm.IsSeamlessContinuous());
+        dm.SetInPresentation(false);
+        CHECK(dm.IsSeamlessContinuous());
+        prefs->seamlessContinuous = false;
+        prefs->fixedPageUI.pageSpacing.dy = 0;
+        dm.RefreshPageSpacing();
+        CHECK(dm.IsSeamlessContinuous());
+    }
+    DeleteGlobalPrefs(prefs);
+    gGlobalPrefs = original;
+}
 
 static void TestSearch(EngineBase* engine) {
     DocumentTextCache cache(engine);
@@ -311,11 +497,86 @@ static void TestAnnotations(EngineBase* engine) {
     CHECK(ReplayAnnotation(engine, false) && CanEditAnnotation(mark));
 }
 
+static void TestPdfRasterizer() {
+    // Red left half, blue right half. Check offsets as well as rotation to
+    // catch tile origins being applied in page points instead of device pixels.
+    static const char pdf[] =
+        "%PDF-1.4\n"
+        "1 0 obj\n"
+        "<< /Type /Catalog /Pages 2 0 R >>\n"
+        "endobj\n"
+        "2 0 obj\n"
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n"
+        "endobj\n"
+        "3 0 obj\n"
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 80] /Resources << >> /Contents 4 0 R >>\n"
+        "endobj\n"
+        "4 0 obj\n"
+        "<< /Length 49 >>\n"
+        "stream\n"
+        "1 0 0 rg 0 0 50 80 re f\n"
+        "0 0 1 rg 50 0 50 80 re f\n"
+        "endstream\n"
+        "endobj\n"
+        "xref\n"
+        "0 5\n"
+        "0000000000 65535 f \n"
+        "0000000009 00000 n \n"
+        "0000000058 00000 n \n"
+        "0000000115 00000 n \n"
+        "0000000218 00000 n \n"
+        "trailer\n"
+        "<< /Size 5 /Root 1 0 R >>\n"
+        "startxref\n"
+        "316\n"
+        "%%EOF\n";
+    auto engine = CreateEngineMupdfFromData(ByteSlice(pdf), "colors.pdf", nullptr);
+    CHECK(engine && engine->PageCount() == 1);
+    CHECK(SetPdfiumRendering(true));
+    for (int angle : {0, 90, 180, 270}) {
+        bool sideways = angle == 90 || angle == 270;
+        RenderPageArgs args(1, 2.f, angle);
+        auto bmp = engine->RenderPage(args);
+        CHECK(bmp && bmp->IsValid() && args.renderedWithPdfium);
+        CHECK(bmp->GetSize() == (sideways ? Size(160, 200) : Size(200, 160)));
+        BITMAP b{};
+        CHECK(GetObjectW(bmp->GetBitmap(), sizeof(b), &b) && b.bmBits);
+        auto pixel = [&](int x, int y) { return ((DWORD*)b.bmBits)[y * b.bmWidth + x] & 0xffffff; };
+        CHECK(pixel(20,20) == (angle < 180 ? 0xff0000 : 0x0000ff));
+        CHECK(pixel(140,140) == (angle < 180 ? 0x0000ff : 0xff0000));
+        delete bmp;
+        RectF crop(60, 20, 30, 20);
+        args.pageRect = &crop;
+        bmp = engine->RenderPage(args);
+        CHECK(bmp && bmp->IsValid() && args.renderedWithPdfium);
+        CHECK(bmp->GetSize() == (sideways ? Size(40, 60) : Size(60, 40)));
+        CHECK(GetObjectW(bmp->GetBitmap(), sizeof(b), &b) && b.bmBits);
+        CHECK(pixel(10,10) == 0x0000ff);
+        delete bmp;
+    }
+    RenderPageArgs printArgs(1, 1, 0, nullptr, RenderTarget::Print);
+    auto native = engine->RenderPage(printArgs);
+    CHECK(native && !printArgs.renderedWithPdfium);
+    delete native;
+    AnnotCreateArgs square{AnnotationType::Square};
+    CHECK(EngineMupdfCreateAnnotation(engine, 1, {5, 5}, &square));
+    RenderPageArgs edited(1, 1, 0);
+    native = engine->RenderPage(edited);
+    CHECK(native && !edited.renderedWithPdfium);
+    delete native;
+    CHECK(SetPdfiumRendering(false));
+    SafeEngineRelease(&engine);
+}
+
 int main() {
     ScopedCom com;
     GlobalPrefs prefs{};
     prefs.annotations.textIconType = (char*)"Note";
     gGlobalPrefs = &prefs;
+    TestReaderAssets();
+    TestPreferenceMemory();
+    TestReadingLayout();
+    TestPdfRasterizer();
     TestCancellation();
     TestSaveCopies();
     TestEraser();

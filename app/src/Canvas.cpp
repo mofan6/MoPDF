@@ -1215,7 +1215,7 @@ NO_INLINE static void PaintCurrentEditAnnotationMark(WindowTab* tab, HDC hdc, Di
     Mo::drawMarkFrame(win->hwndCanvas, hdc, AnnotationFrame(win->hwndCanvas, rect), canResize);
 }
 
-static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea) {
+static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea, bool forCapture = false) {
     ReportIf(!win->AsFixed());
     if (!win->AsFixed()) {
         return false;
@@ -1317,8 +1317,13 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea) {
         }
 
         Rect bounds = pageInfo->pageOnScreen.Intersect(screen);
-        // don't paint the frame background for images
-        if (!dm->GetEngine()->IsImageCollection()) {
+        // Each joined page owns exactly its [top, bottom) rows. Shadow rings
+        // and the normal frame would paint into the preceding page's pixels.
+        if (!isImage && dm->IsSeamlessContinuous()) {
+            COLORREF old = SetDCBrushColor(hdc, colDocBg);
+            FillRect(hdc, bounds, GetStockBrush(DC_BRUSH));
+            SetDCBrushColor(hdc, old);
+        } else if (!isImage) {
             Rect r = pageInfo->pageOnScreen;
             auto presMode = win->presentation;
             PaintPageFrameAndShadow(hdc, bounds, r, presMode);
@@ -1326,6 +1331,7 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea) {
 
         bool renderOutOfDateCue = false;
         int renderDelay = gRenderCache->Paint(hdc, bounds, dm, pageNo, pageInfo, &renderOutOfDateCue);
+        if (forCapture && (renderDelay != 0 || renderOutOfDateCue)) return false;
         if (renderDelay == 0 || renderDelay == RENDER_DELAY_FAILED) {
             shouldPaint = true;
         }
@@ -1376,6 +1382,9 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea) {
         DeleteDC(bmpDC);
     }
 
+    // Captures include rendered annotations but never transient handles,
+    // search indicators, text selection, toolbars, or other applications.
+    if (forCapture) return shouldPaint;
     WindowTab* tab = win->CurrentTab();
     PaintCurrentEditAnnotationMark(tab, hdc, dm);
 
@@ -1391,6 +1400,10 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea) {
         DebugShowLinks(dm, hdc);
     }
     return shouldPaint;
+}
+
+bool DrawCaptureSnapshot(MainWindow* win, HDC dc, RECT bounds) {
+    return DrawDocument(win, dc, &bounds, true);
 }
 
 static void OnPaintDocument(MainWindow* win) {

@@ -3,6 +3,7 @@
 
 #include "utils/BaseUtil.h"
 #include "utils/WinUtil.h"
+#include "utils/ZipUtil.h"
 
 #include "MoPDFConfig.h"
 
@@ -186,9 +187,15 @@ void SetCurrentLangByCode(const char* langCode) {
         // in debug we want to execute this code to catch errors
         return;
     }
-    StrSpan d = LoadDataResource(2);
-    ParseTranslationsTxt(d, langCode);
-    str::Free(d);
+    auto data = LoadDataResource(2);
+    if (data.empty()) {
+        FreeTranslations();
+        gCurrLangIdx = 0;
+        gCurrLangCode = GetLangCodeByIdx(0);
+        return;
+    }
+    ParseTranslationsTxt(StrSpan((const char*)data.data(), data.Size()), langCode);
+    data.Free();
 }
 
 const char* ValidateLangCode(const char* langCode) {

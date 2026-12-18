@@ -2,6 +2,23 @@
 // current gesture is transient. Completed strokes are native PDF annotations.
 namespace Mo {
 using PaperTools = WindowTab::PaperTools;
+static PaperTools::Brush penStyle(bool marker){
+    const auto& a=gGlobalPrefs->annotations;
+    int rgb=marker?a.markerColor:a.penColor;
+    int width=marker?a.markerWidth:a.penWidth;
+    int opacity=marker?a.markerOpacity:a.penOpacity;
+    return {static_cast<unsigned>(rgb)&0xffffffu,std::clamp(width,1,20),std::clamp(opacity,1,255)};
+}
+static PaperTools::Shape defaultShape(){
+    int shape=gGlobalPrefs->annotations.toolShape;
+    return shape>=PaperTools::Arrow&&shape<=PaperTools::Note?(PaperTools::Shape)shape:PaperTools::Arrow;
+}
+static ParsedColor penColor(const PaperTools::Brush& brush){
+    ParsedColor color{};
+    color.wasParsed=color.parsedOk=true;
+    color.pdfCol=(static_cast<PdfColor>(brush.opacity)<<24)|brush.rgb;
+    return color;
+}
 bool handToolActive(MainWindow* win){
     auto tab=win->CurrentTab();
     return tab&&tab->tools.mode==handCell&&canMark(win);
@@ -93,7 +110,7 @@ static void drawTool(G& g,PaperTools& tools,int cmd,float x,float y,float width,
     if(cmd==undoCell){symbol(g,0xe7a7,x,y,16,c);return;}
     if(cmd==redoCell){symbol(g,0xe7a6,x,y,16,c);return;}
     if(cmd==libraryCell){symbol(g,0xe8fd,x,y,16,c);return;}
-    if(cmd==shapeCell){shapeGlyph(g,tools.shape,x,y,c);return;}
+    if(cmd==shapeCell){shapeGlyph(g,tools.mode==shapeCell?tools.shape:defaultShape(),x,y,c);return;}
     if(cmd==markerOptions||cmd==penOptions){symbol(g,0xe70d,x,y,10,c);return;}
     if(cmd==toolsCell){
         if(width<40){symbol(g,0xe712,x,y,15,c);return;}
@@ -119,7 +136,7 @@ static void drawTool(G& g,PaperTools& tools,int cmd,float x,float y,float width,
         x-=16;
         text(g,ui("Draw","绘制","Draw"),x+12,y-13,width-31,26,12.5f,c,true,true);
     }
-    C color=ink(marker?tools.marker:tools.pen);
+    C color=ink(penStyle(marker).rgb);
     gp::Pen outline(c,1.2f);
     outline.SetLineJoin(gp::LineJoinRound);
     if(marker){
@@ -141,7 +158,10 @@ static constexpr PenTone markerTones[]={{0xffe24e,"Yellow","明黄"},{0x7de796,"
 static constexpr PenTone penTones[]={{0x252732,"Black","墨黑"},{0x2964dc,"Blue","靛蓝"},{0xdc4243,"Red","朱红"},
     {0x158762,"Green","竹绿"},{0x8355be,"Purple","紫藤"},{0xef8825,"Orange","橙黄"}};
 static constexpr int markerSizes[]={6,10,14,20},penSizes[]={1,3,5,8};
+// Keep the original highlighter opacity (108/255) as a selectable preset.
+static constexpr int penAlphas[]={26,64,108,128,191,255};
 static constexpr int markerColorId=7100,penColorId=7110,markerSizeId=7120,penSizeId=7130,toolId=7200,shapeId=7300;
+static constexpr int markerAlphaId=7140,penAlphaId=7150,opacityMenuId=7160;
 
 static bool drawPenOption(G& g,int id,float W,float y,bool checked,C c){
     if(id>=markerColorId&&id<penSizeId+4){
@@ -158,6 +178,22 @@ static bool drawPenOption(G& g,int id,float W,float y,bool checked,C c){
     }
     if(id>=shapeId&&id<=shapeId+PaperTools::Note){
         shapeGlyph(g,id-shapeId,26,y,c);return true;
+    }
+    if(id==opacityMenuId){
+        gp::SolidBrush fill(c);
+        g.FillPie(&fill,19.f,y-7,14.f,14.f,90.f,180.f);
+        gp::Pen rim(c,1.2f);
+        g.DrawEllipse(&rim,19.f,y-7,14.f,14.f);
+        return true;
+    }
+    if(id>=markerAlphaId&&id<penAlphaId+dimofi(penAlphas)){
+        bool marker=id<penAlphaId;
+        int i=id-(marker?markerAlphaId:penAlphaId);
+        if(i>=dimofi(penAlphas))return false;
+        C sample=ink(penStyle(marker).rgb,penAlphas[i]);
+        box(g,18,y-8,16,16,8,sample,fg(50));
+        stroke(g,W-89,y,W-53,y,sample,5);
+        return true;
     }
     if(id==toolId+handCell-undoCell){handGlyph(g,26,y,c);return true;}
     if(id>=toolId&&id<=toolId+libraryCell-undoCell){
@@ -181,9 +217,9 @@ static int pickPenOption(MainWindow* win,int cmd,POINT pt){
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         add(toolId+handCell-undoCell,ui("Hand tool","手形工具","Hand tool"),t.mode==handCell);
         add(toolId+1,ui("&Highlight","荧光笔","Highlighter"),t.mode==markerCell);
-        add(toolId+2,ui("Highlight color","荧光笔颜色与粗细","Highlighter options"));
+        add(toolId+2,ui("Highlight color","荧光笔样式","Highlighter options"));
         add(toolId+3,ui("Draw","绘制","Draw"),t.mode==penCell);
-        add(toolId+4,ui("Pen color","画笔颜色与粗细","Pen options"));
+        add(toolId+4,ui("Pen color","画笔样式","Pen options"));
         add(toolId+5,ui("Eraser","橡皮擦","Eraser"),t.mode==eraserCell);
         add(toolId+6,ui("&Free Text","添加文字","Add text"),t.mode==writeCell);
         add(toolId+shapeCell-undoCell,ui("Shapes","图形与便笺","Shapes and notes"),t.mode==shapeCell);
@@ -193,35 +229,49 @@ static int pickPenOption(MainWindow* win,int cmd,POINT pt){
         title=ui("Shapes","图形与便笺","Shapes and notes");
         const wchar_t* labels[]={ui("Arrow","箭头","Arrow"),ui("Line","直线","Line"),
             ui("Square","矩形","Rectangle"),ui("Circle","椭圆","Ellipse"),ui("&Text","便笺","Note")};
-        for(int i=0;i<dimof(labels);i++)add(shapeId+i,labels[i],t.mode==shapeCell&&t.shape==i);
+        auto selected=t.mode==shapeCell?t.shape:defaultShape();
+        for(int i=0;i<dimof(labels);i++)add(shapeId+i,labels[i],selected==i);
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-        add(toolId+penOptions-undoCell,ui("Pen color","线条颜色与粗细","Line style"));
+        add(toolId+penOptions-undoCell,ui("Pen color","线条样式","Line style"));
     }else{
         bool marker=cmd==markerOptions;
+        auto brush=penStyle(marker);
         title=marker?ui("&Highlight","荧光笔","Highlighter"):ui("Draw","绘制","Draw");
         const auto& tones=marker?markerTones:penTones;
         const auto& sizes=marker?markerSizes:penSizes;
-        for(int i=0;i<6;i++){
+        for(int i=0;i<dimofi(tones);i++){
             auto& tone=tones[i];
-            add((marker?markerColorId:penColorId)+i,ui(tone.name,tone.zh,tone.name),tone.rgb==(marker?t.marker:t.pen));
+            add((marker?markerColorId:penColorId)+i,ui(tone.name,tone.zh,tone.name),tone.rgb==brush.rgb);
         }
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-        for(int i=0;i<4;i++){
+        for(int i=0;i<dimofi(sizes);i++){
             auto label=std::to_wstring(sizes[i])+L" pt";
-            add((marker?markerSizeId:penSizeId)+i,label.c_str(),sizes[i]==(marker?t.markerWidth:t.penWidth));
+            add((marker?markerSizeId:penSizeId)+i,label.c_str(),sizes[i]==brush.width);
+        }
+        if(auto opacity=CreatePopupMenu()){
+            auto percent=[](int alpha){return std::to_wstring((alpha*100+127)/255)+L"%";};
+            for(int i=0;i<dimofi(penAlphas);i++){
+                int alpha=penAlphas[i];
+                AppendMenuW(opacity,MF_STRING|(alpha==brush.opacity?MF_CHECKED:0),
+                            (marker?markerAlphaId:penAlphaId)+i,percent(alpha).c_str());
+            }
+            std::wstring label=ui("Opacity","不透明度");
+            label+=L"  "+percent(brush.opacity);
+            MENUITEMINFOW item{sizeof(item)};
+            item.fMask=MIIM_ID|MIIM_STRING|MIIM_SUBMENU;
+            item.wID=opacityMenuId;
+            item.dwTypeData=label.data();
+            item.hSubMenu=opacity;
+            AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            if(!InsertMenuItemW(menu,GetMenuItemCount(menu),TRUE,&item))DestroyMenu(opacity);
         }
     }
     int result=runFlyout(nullptr,win->hwndFrame,menu,pt.x,pt.y,penMenu,title);
     DestroyMenu(menu);
-    return result;
+    // The nested menu loop can close the tab or reload its document.
+    return result&&IsMainWindowValid(win)&&tab==win->CurrentTab()&&canMark(win)?result:0;
 }
 
-static ParsedColor penColor(unsigned rgb,bool translucent=false){
-    ParsedColor color{};
-    color.wasParsed=color.parsedOk=true;
-    color.pdfCol=(translucent?0x6c000000u:0xff000000u)|rgb;
-    return color;
-}
 static void refreshMarks(WindowTab* tab,Annotation* restored=nullptr){
     auto win=tab->win;
     win->annotationUnderCursor=nullptr;
@@ -265,11 +315,21 @@ bool replayMark(MainWindow* win,bool redo){
     refreshMarks(tab,restored);
     return true;
 }
-static bool highlightSelection(WindowTab* tab){
+static bool highlightSelection(WindowTab* tab,const PaperTools::Brush& brush){
     if(!tab->win->showSelection||!tab->selectionOnPage)return false;
     AnnotCreateArgs args{AnnotationType::Highlight};
-    args.col=penColor(tab->tools.marker,true);
+    args.col=penColor(brush);
     return MakeAnnotationsFromSelection(tab,&args)!=nullptr;
+}
+static void rememberPenOption(int& field,int value){
+    if(field==value)return;
+    field=value;
+    bool markerChanged=&field==&gGlobalPrefs->annotations.markerColor;
+    ScheduleSaveSettings();
+    for(auto win:gWindows){
+        if(win->hwndToolbar)InvalidateRect(win->hwndToolbar,nullptr,FALSE);
+        if(markerChanged&&win->showSelection)tickSelectionTools(win);
+    }
 }
 static void choosePen(MainWindow* win,int cmd,POINT pt){
     if(!canMark(win))return;
@@ -277,7 +337,7 @@ static void choosePen(MainWindow* win,int cmd,POINT pt){
     auto& t=tab->tools;
     if(cmd==toolsCell){
         int item=pickPenOption(win,cmd,pt);
-        if(item<toolId||item>toolId+handCell-undoCell||!IsMainWindowValid(win)||tab!=win->CurrentTab())return;
+        if(item<toolId||item>toolId+handCell-undoCell)return;
         cmd=undoCell+item-toolId;
     }
     if(cmd==undoCell||cmd==redoCell){replayMark(win,cmd==redoCell);return;}
@@ -290,26 +350,37 @@ static void choosePen(MainWindow* win,int cmd,POINT pt){
     bool shape=cmd==shapeCell;
     if(shape){
         int item=pickPenOption(win,cmd,pt);
-        if(!item||!IsMainWindowValid(win)||tab!=win->CurrentTab())return;
-        if(item==toolId+penOptions-undoCell)cmd=penOptions;
-        else if(item>=shapeId&&item<=shapeId+PaperTools::Note)t.shape=(PaperTools::Shape)(item-shapeId);
-        else return;
+        if(!item)return;
+        if(item==toolId+penOptions-undoCell){
+            cmd=penOptions;
+            if(t.mode!=shapeCell)t.shape=defaultShape();
+        }else if(item>=shapeId&&item<=shapeId+PaperTools::Note){
+            t.shape=(PaperTools::Shape)(item-shapeId);
+            rememberPenOption(gGlobalPrefs->annotations.toolShape,t.shape);
+        }else return;
     }
     bool choices=shape||cmd==markerOptions||cmd==penOptions;
     if(cmd==markerOptions||cmd==penOptions){
         int item=pickPenOption(win,cmd,pt);
-        if(!item||!IsMainWindowValid(win)||tab!=win->CurrentTab())return;
-        if(item>=markerColorId&&item<markerColorId+6)t.marker=markerTones[item-markerColorId].rgb;
-        else if(item>=penColorId&&item<penColorId+6)t.pen=penTones[item-penColorId].rgb;
-        else if(item>=markerSizeId&&item<markerSizeId+4)t.markerWidth=markerSizes[item-markerSizeId];
-        else if(item>=penSizeId&&item<penSizeId+4)t.penWidth=penSizes[item-penSizeId];
+        if(!item)return;
+        auto& a=gGlobalPrefs->annotations;
+        bool marker=cmd==markerOptions;
+        int color=item-(marker?markerColorId:penColorId);
+        int size=item-(marker?markerSizeId:penSizeId);
+        int alpha=item-(marker?markerAlphaId:penAlphaId);
+        if(color>=0&&color<dimofi(markerTones))
+            rememberPenOption(marker?a.markerColor:a.penColor,(marker?markerTones:penTones)[color].rgb);
+        else if(size>=0&&size<dimofi(markerSizes))
+            rememberPenOption(marker?a.markerWidth:a.penWidth,(marker?markerSizes:penSizes)[size]);
+        else if(alpha>=0&&alpha<dimofi(penAlphas))
+            rememberPenOption(marker?a.markerOpacity:a.penOpacity,penAlphas[alpha]);
         else return;
         cmd=cmd==markerOptions?markerCell:shape?shapeCell:penCell;
     }
     endGesture(win);
     SetFocus(win->hwndFrame);
     if(tab->hideAnnotations)SendMessageW(win->hwndFrame,WM_COMMAND,CmdShowAnnotations,0);
-    if(cmd==markerCell&&highlightSelection(tab)){
+    if(cmd==markerCell&&highlightSelection(tab,penStyle(true))){
         t.mode=0;
     }else{
         t.mode=(!choices&&t.mode==cmd)?0:cmd;
@@ -349,7 +420,6 @@ static void eraseAlong(WindowTab* tab,Point to){
     if(changed)refreshMarks(tab);
 }
 
-static int strokeWidth(const PaperTools& t){return t.mode==markerCell?t.markerWidth:t.penWidth;}
 static void addPoint(WindowTab* tab,Point pt){
     auto& t=tab->tools;
     auto dm=tab->AsFixed();
@@ -362,7 +432,7 @@ static void addPoint(WindowTab* tab,Point pt){
         PointF start=t.stroke[0];
         if(t.stroke.Size()<2)t.stroke.Append(start);
         t.stroke[1]=PointF{(float)pt.x,(float)pt.y};
-        int pad=px((9+strokeWidth(t)*5)*dm->GetZoomReal(t.page))+3;
+        int pad=px((9+t.brush.width*5)*dm->GetZoomReal(t.page))+3;
         RECT dirty{std::min({(int)start.x,t.last.x,pt.x})-pad,std::min({(int)start.y,t.last.y,pt.y})-pad,
                    std::max({(int)start.x,t.last.x,pt.x})+pad,std::max({(int)start.y,t.last.y,pt.y})+pad};
         t.last=pt;
@@ -370,7 +440,7 @@ static void addPoint(WindowTab* tab,Point pt){
         return;
     }
     t.stroke.Append(PointF{(float)pt.x,(float)pt.y});
-    int pad=3+px(strokeWidth(t)*dm->GetZoomReal(t.page)/2);
+    int pad=3+px(t.brush.width*dm->GetZoomReal(t.page)/2);
     RECT dirty{std::min(t.last.x,pt.x)-pad,std::min(t.last.y,pt.y)-pad,
                std::max(t.last.x,pt.x)+pad,std::max(t.last.y,pt.y)+pad};
     t.last=pt;
@@ -389,8 +459,8 @@ void paintStroke(MainWindow* win,HDC dc,const RECT& dirty){
     G g(dc);prep(g,1);
     g.SetClip(gp::Rect(dirty.left,dirty.top,dirty.right-dirty.left,dirty.bottom-dirty.top));
     g.SetClip(gp::Rect(bounds.x,bounds.y,bounds.dx,bounds.dy),gp::CombineModeIntersect);
-    auto color=t.mode==markerCell?ink(t.marker,108):ink(t.pen);
-    float size=std::max(.5f,strokeWidth(t)*dm->GetZoomReal(t.page));
+    auto color=ink(t.brush.rgb,t.brush.opacity);
+    float size=std::max(.5f,t.brush.width*dm->GetZoomReal(t.page));
     gp::Pen pen(color,size);
     pen.SetLineCap(gp::LineCapRound,gp::LineCapRound,gp::DashCapRound);
     pen.SetLineJoin(gp::LineJoinRound);
@@ -443,8 +513,8 @@ static void finishStroke(WindowTab* tab){
         args.stroke=t.stroke.LendData();
         args.strokeSize=t.stroke.Size();
     }
-    args.borderWidth=strokeWidth(t);
-    args.col=t.mode==markerCell?penColor(t.marker,true):penColor(t.pen);
+    args.borderWidth=t.brush.width;
+    args.col=penColor(t.brush);
     auto created=EngineMupdfCreateAnnotation(tab->GetEngine(),page,t.stroke[0],&args);
     endGesture(tab->win);
     if(created)refreshMarks(tab);
@@ -492,6 +562,7 @@ bool penInput(MainWindow* win,UINT msg,WPARAM wp,LPARAM lp){
         win->annotationUnderCursor=nullptr;
         bool note=t.mode==shapeCell&&t.shape==PaperTools::Note;
         if(t.mode==writeCell||note){writeAt(tab,page,pt,note);return true;}
+        t.brush=penStyle(t.mode==markerCell);
         if(t.mode==markerCell&&HasPermission(Perm::CopySelection)&&dm->IsOverText(pt)&&!IsCtrlPressed()){
             win->dragStartPending=false;
             win->dragStart=pt;
@@ -508,7 +579,7 @@ bool penInput(MainWindow* win,UINT msg,WPARAM wp,LPARAM lp){
         t.selecting=false;
         OnSelectionStop(win,pt.x,pt.y,false);
         win->mouseAction=MouseAction::None;
-        highlightSelection(tab);
+        highlightSelection(tab,t.brush);
         return true;
     }
     if(!t.page)return false;

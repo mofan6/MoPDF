@@ -15,3 +15,8 @@ void SetToolbarButtonCheckedState(MainWindow*, int cmdId, bool isChecked);
 void ShowOrHideToolbar(MainWindow*);
 void UpdateToolbarState(MainWindow*);
 void UpdateToolbarAfterThemeChange(MainWindow*);
+namespace Mo {
+void updateDockHeight(MainWindow*);
+Rect floatingDockRect(MainWindow*, Rect viewport);
+void syncDockFrame(MainWindow*, bool floating);
+}

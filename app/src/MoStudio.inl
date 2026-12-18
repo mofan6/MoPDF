@@ -312,21 +312,25 @@ struct Surface {
     }
     // One soft frame per source. Duplicate the edge pixels rather than blending
     // the invisible resize margins into the image. Each pixel stays in sRGB.
-    bool defocus(Surface& src,float sigma,RECT area){
-        Surface quarter;
-        if(!src.bits||!quarter.init((src.w+3)/4,(src.h+3)/4)||!init(src.w,src.h))return false;
+    bool defocusQuarter(Surface& src,float sigma,RECT area){
+        if(!src.bits||!init((src.w+3)/4,(src.h+3)/4))return false;
         GdiFlush();
-        int x0=std::clamp((int)area.left,0,w-1),x1=std::clamp((int)area.right-1,x0,w-1);
-        int y0=std::clamp((int)area.top,0,h-1),y1=std::clamp((int)area.bottom-1,y0,h-1);
-        for(int y=0;y<quarter.h;y++){
-            auto a=src.bits+std::clamp(y*4+1,y0,y1)*w,b=src.bits+std::clamp(y*4+3,y0,y1)*w;
-            for(int x=0;x<quarter.w;x++){
+        int x0=std::clamp((int)area.left,0,src.w-1),x1=std::clamp((int)area.right-1,x0,src.w-1);
+        int y0=std::clamp((int)area.top,0,src.h-1),y1=std::clamp((int)area.bottom-1,y0,src.h-1);
+        for(int y=0;y<h;y++){
+            auto a=src.bits+std::clamp(y*4+1,y0,y1)*src.w,b=src.bits+std::clamp(y*4+3,y0,y1)*src.w;
+            for(int x=0;x<w;x++){
                 int u=std::clamp(x*4+1,x0,x1),v=std::clamp(x*4+3,x0,x1);
                 auto mean=[](DWORD a,DWORD b){return (a&b)+(((a^b)&0xfefefe)>>1);};
-                quarter.bits[y*quarter.w+x]=mean(mean(a[u],a[v]),mean(b[u],b[v]));
+                bits[y*w+x]=mean(mean(a[u],a[v]),mean(b[u],b[v]));
             }
         }
-        quarter.gaussian(std::max(1,px(.25f*sigma-.4f)));
+        gaussian(std::max(1,px(.25f*sigma-.4f)));
+        return true;
+    }
+    bool defocus(Surface& src,float sigma,RECT area){
+        Surface quarter;
+        if(!quarter.defocusQuarter(src,sigma,area)||!init(src.w,src.h))return false;
         quarter.expand(bits,w,h,w);
         return true;
     }
@@ -457,6 +461,7 @@ namespace Mo {static Surface* retainedFrame(HWND);}
 #include "MoSidebarDrag.inl"
 #include "MoGlass.inl"
 #include "MoSettings.inl"
+#include "MoCapture.inl"
 #include "MoAssociationPanel.inl"
 
 #include "MoType.inl"

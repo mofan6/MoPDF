@@ -373,7 +373,27 @@ void SetToolbarButtonEnableState(MainWindow* win, int cmdId, bool isEnabled) {
         UpdateToolbarButtonStateByIdx(win->hwndToolbar, idx, isEnabled, TBSTATE_ENABLED);
     }
 }
+
+static int ToolbarHeight(HWND hwnd) {
+    // Keep the 36 DIP controls centered. Only the floating bar loses 4 DIP per side.
+    return DpiScale(hwnd, gGlobalPrefs->floatingToolbar ? 49 : 57);
+}
+
+void Mo::updateDockHeight(MainWindow* win) {
+    if (!win->hwndToolbar || !win->hwndReBar) return;
+    int height = ToolbarHeight(win->hwndToolbar);
+    if (WindowRect(win->hwndReBar).dy == height) return;
+    auto size = SendMessageW(win->hwndToolbar, TB_GETBUTTONSIZE, 0, 0);
+    SendMessageW(win->hwndToolbar, TB_SETBUTTONSIZE, 0, MAKELONG(LOWORD(size), height));
+    REBARBANDINFOW band{sizeof(band)};
+    band.fMask = RBBIM_CHILDSIZE;
+    band.cxMinChild = 1;
+    band.cyMinChild = height;
+    SendMessageW(win->hwndReBar, RB_SETBANDINFOW, 0, (LPARAM)&band);
+}
+
 void ShowOrHideToolbar(MainWindow* win) {
+    Mo::updateDockHeight(win);
     if (win->presentation || win->isFullScreen) {
         return;
     }
@@ -933,7 +953,7 @@ void CreateToolbar(MainWindow* win) {
     HINSTANCE hinst = GetModuleHandle(nullptr);
     HWND hwndParent = win->hwndFrame;
 
-    DWORD style = WS_CHILD | WS_CLIPCHILDREN | RBS_VARHEIGHT;
+    DWORD style = WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | RBS_VARHEIGHT;
     style |= CCS_NODIVIDER | CCS_NOPARENTALIGN | WS_VISIBLE;
     DWORD exStyle = WS_EX_TOOLWINDOW;
     if (isRtl) exStyle |= WS_EX_LAYOUTRTL;
@@ -1023,7 +1043,8 @@ void CreateToolbar(MainWindow* win) {
     SendMessageW(hwndToolbar, TB_ADDBUTTONS, gCustomButtonsCount, (LPARAM)buttons);
     auto btnWidth = iconSize + DpiScale(hwndParent,11);
     SendMessageW(hwndToolbar, TB_SETBUTTONWIDTH, 0, MAKELONG(btnWidth,0));
-    SendMessageW(hwndToolbar, TB_SETBUTTONSIZE, 0, MAKELONG(iconSize+DpiScale(hwndParent,14), DpiScale(hwndParent,57)));
+    int height = ToolbarHeight(hwndParent);
+    SendMessageW(hwndToolbar, TB_SETBUTTONSIZE, 0, MAKELONG(iconSize+DpiScale(hwndParent,14), height));
 
     RECT rc;
     LRESULT res = SendMessageW(hwndToolbar, TB_GETITEMRECT, 0, (LPARAM)&rc);
@@ -1042,7 +1063,7 @@ void CreateToolbar(MainWindow* win) {
     rbBand.lpText = (WCHAR*)L"Toolbar"; // NOLINT
     rbBand.hwndChild = hwndToolbar;
     rbBand.cxMinChild = 1;
-    rbBand.cyMinChild = DpiScale(hwndParent,57);
+    rbBand.cyMinChild = height;
     rbBand.cx = 0;
     SendMessageW(win->hwndReBar, RB_INSERTBAND, (WPARAM)-1, (LPARAM)&rbBand);
 

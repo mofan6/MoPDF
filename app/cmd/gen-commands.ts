@@ -240,6 +240,10 @@ function generateEnum(): string {
   lines.push("    CmdFavoriteLast = CmdFavoriteFirst + 256,");
   lines.push("");
   lines.push("    CmdLast = CmdFavoriteLast,");
+  lines.push("    CmdFileAssociations = CmdLast + 21,");
+  lines.push("    CmdCaptureRegion = CmdLast + 22,");
+  lines.push("    CmdSeamlessContinuous = CmdLast + 23,");
+  lines.push("    CmdFloatingToolbar = CmdLast + 24,");
   lines.push("    CmdFirstCustom = CmdLast + 100,");
   lines.push("");
   lines.push("    // aliases, at the end to not mess ordering");

@@ -89,6 +89,8 @@ struct DisplayModel : DocController {
     // view settings
     void SetDisplayMode(DisplayMode mode, bool keepContinuous = false) override;
     DisplayMode GetDisplayMode() const override;
+    bool IsSeamlessContinuous() const;
+    void RefreshPageSpacing();
     void SetInPresentation(bool enable) override;
     void SetZoomVirtual(float zoom, Point* fixPt) override;
     float GetZoomVirtual(bool absolute = false) const override;
@@ -196,6 +198,7 @@ struct DisplayModel : DocController {
     void SetInitialViewSettings(DisplayMode displayMode, int newStartPage, Size viewPort, int screenDPI);
     void SetDisplayR2L(bool r2l);
     bool GetDisplayR2L() const;
+    bool IsComic() const;
 
     bool ShouldCacheRendering(int pageNo) const;
     // called when we decide that the display needs to be redrawn
@@ -216,6 +219,7 @@ struct DisplayModel : DocController {
     void AddNavPoint();
     RectF GetContentBox(int pageNo) const;
     void CalcZoomReal(float zoomVirtual);
+    Size LayoutPageSpacing() const;
     void GoToPage(int pageNo, int scrollY, bool addNavPt = false, int scrollX = -1, bool preview = false);
     bool GoToPrevPage(int scrollY);
     int GetPageNextToPoint(Point pt) const;

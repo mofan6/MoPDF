@@ -132,7 +132,7 @@ void reveal(MainWindow* win,const char* theme,HWND origin,int x,int y){
         };
         extend(f);
         for(auto h:popups)extend(h);
-        bool accelerate=warmed()&&compositor.init();
+        bool accelerate=warmed();
         // Insert covers in their original z-order. Never activate the overlay.
         auto veil=depthOf(f);
         auto prior=GetWindow(veil?veil->h:f,GW_HWNDPREV);

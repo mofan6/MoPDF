@@ -32,3 +32,7 @@ class ZipCreator {
 IStream* OpenDirAsZipStream(const char* dirPath, bool recursive = false);
 
 ByteSlice Ungzip(const ByteSlice&);
+
+// Owned buffers with a trailing NUL. Call Free() when finished.
+ByteSlice UnpackReaderData(const u8* src, int len);
+ByteSlice LoadDataResource(int resId);

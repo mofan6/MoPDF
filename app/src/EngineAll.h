@@ -42,6 +42,7 @@ EngineBase* CreateEngineCbxFromFile(const char* path);
 EngineBase* CreateEngineCbxFromStream(IStream* stream);
 
 /* EngineMupdf.cpp */
+bool SetPdfiumRendering(bool enabled);
 
 using ShowErrorCb = Func1<const char*>;
 

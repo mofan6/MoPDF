@@ -1,7 +1,9 @@
 // Adaptive reading dock. Original edit HWNDs retain the search and navigation machinery.
 namespace Mo {
 constexpr UINT_PTR pulse=0x5072;
-constexpr int pageCell=-1,totalCell=-2,findCell=-3;
+constexpr int pageCell=-1,totalCell=-2,findCell=-3,foldCell=-4,gripCell=-5,blankCell=-6;
+static bool dragSurface(int cmd){return cmd==gripCell||cmd==blankCell;}
+constexpr UINT dockEditFocus=WM_APP+0x64b;
 enum PenCell {undoCell=-20,markerCell=-19,markerOptions=-18,penCell=-17,penOptions=-16,
                eraserCell=-15,writeCell=-14,redoCell=-13,shapeCell=-12,libraryCell=-11,handCell=-10,toolsCell=-9};
 static bool penCellId(int id){return id>=undoCell&&id<=toolsCell;}
@@ -29,20 +31,16 @@ struct DockBand {
         return left.running()||width.moving;
     }
 };
-struct Hint {
-    std::wstring title;
-};
 static LRESULT CALLBACK hintProc(HWND h,UINT m,WPARAM w,LPARAM l){
     if(m==WM_NCCREATE)SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)((CREATESTRUCTW*)l)->lpCreateParams);
-    auto a=(Hint*)GetWindowLongPtrW(h,GWLP_USERDATA);
-    if(a){
+    auto title=(const wchar_t*)GetWindowLongPtrW(h,GWLP_USERDATA);
+    if(title){
         if(m==WM_NCHITTEST)return HTTRANSPARENT;
         if(m==WM_ERASEBKGND)return TRUE;
         if(m==WM_PAINT||m==WM_PRINTCLIENT)return render(h,m,w,[&](G& g,float W,float H,float s){
             paintGlass(h,g,W,H);
-            text(g,a->title.c_str(),4,0,W-8,H,12,fg(),false,true);
+            text(g,title,4,0,W-8,H,12,fg(),false,true);
         });
-        if(m==WM_NCDESTROY){SetWindowLongPtrW(h,GWLP_USERDATA,0);delete a;}
     }
     return DefWindowProcW(h,m,w,l);
 }
@@ -52,6 +50,8 @@ enum FieldKind {findField,pageField};
 static bool editMenu(HWND field,LPARAM point);
 static LRESULT CALLBACK cueProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR field){
     if(m==WM_NCDESTROY)RemoveWindowSubclass(h,cueProc,id);
+    if(m==WM_SETFOCUS)SendMessageW(GetParent(h),dockEditFocus,TRUE,0);
+    if(m==WM_KILLFOCUS)PostMessageW(GetParent(h),dockEditFocus,FALSE,0);
     if(m==WM_CONTEXTMENU&&editMenu(h,l))return 0;
     if((m==WM_PAINT||m==WM_PRINTCLIENT)&&GetFocus()!=h&&
        !(GetWindowLongW(h,GWL_STYLE)&(ES_MULTILINE|ES_PASSWORD))&&!SendMessageW(h,EM_GETPASSWORDCHAR,0,0)){
@@ -71,9 +71,201 @@ static LRESULT CALLBACK cueProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWOR
     return result;
 }
 static bool warmSwatch(float ratio);
+static void floatingGlyph(G& g,float x,float y,C col){
+    box(g,x-8,y-6.5f,16,13,2.5f,ink(0,0),col);
+    box(g,x-4.5f,y+2,9,2,1,col);
+}
+static void captureGlyph(G& g,float x,float y,C col,float a=7.5f){
+    for(int i:{-1,1})for(int j:{-1,1}){
+        stroke(g,x+a*i,y+a*j,x+(a-4)*i,y+a*j,col,1.4f);
+        stroke(g,x+a*i,y+a*j,x+a*i,y+(a-4)*j,col,1.4f);
+    }
+    stroke(g,x-3,y,x+3,y,col,1.3f);
+    stroke(g,x,y-3,x,y+3,col,1.3f);
+}
+// Keep the real toolbar HWND, its IME and keyboard focus. Only the soft rim
+// lives in a click-through child; scrolling never re-rasterizes the shadow.
+struct DockRim {
+    HWND layer=nullptr;
+    Rect last{},clip{};
+    int theme=-1,dpi=0;
+    ~DockRim(){if(layer&&IsWindow(layer))DestroyWindow(layer);}
+    void clear(HWND bar){
+        if(layer)ShowWindow(layer,SW_HIDE);
+        if(!last.IsEmpty())SetWindowRgn(bar,nullptr,TRUE);
+        last={};clip={};theme=-1;
+    }
+    void sync(MainWindow* win,float fold){
+        HWND bar=win->hwndReBar;
+        RECT rect{};GetWindowRect(bar,&rect);
+        MapWindowPoints(nullptr,win->hwndFrame,(POINT*)&rect,2);
+        Rect bounds=ToRect(rect);
+        if(bounds.IsEmpty())return;
+        int current=DpiGet(bar);
+        float s=current/96.f;
+        // Retract toward the chevron, leaving the bottom of the page readable.
+        int inset=px(9*s*fold),cut=std::max(0,px((bounds.dy-32*s)*.5f*fold));
+        int width=std::max(1,bounds.dx-px((bounds.dx-36*s)*fold));
+        Rect local(bounds.dx-width-inset,cut,width,bounds.dy-2*cut);
+        Rect shape=local;shape.Offset(bounds.x,bounds.y);
+        bool resize=last.dx!=shape.dx||last.dy!=shape.dy||dpi!=current;
+        bool refresh=resize||theme!=schemeIndex();
+        if(last==shape&&clip==local&&!refresh)return;
+        int radius=std::min(px(17*s),shape.dy/2);
+        // The compact handle stays the same size when the document narrows,
+        // but its hit region must still move with the right edge of the bar.
+        if(clip!=local||resize){
+            int x=local.x,y=local.y;
+            HRGN mask=CreateRoundRectRgn(x,y,x+shape.dx+1,y+shape.dy+1,radius*2,radius*2);
+            if(!mask)return;
+            if(!SetWindowRgn(bar,mask,TRUE)){DeleteObject(mask);return;}
+            clip=local;
+        }
+        last=shape;theme=schemeIndex();dpi=current;
+        if(!layer)layer=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_LAYERED|WS_EX_NOPARENTNOTIFY,
+            WC_STATICW,L"",WS_CHILD,0,0,0,0,win->hwndFrame,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if(!layer)return;
+        int pad=px(13*s);
+        if(refresh){
+            // Render the two rounded ends and one repeatable column. Even at
+            // 4K, resizing/folding never runs nine blends across the full bar.
+            static Surface frame;
+            int w=shape.dx+2*pad,h=shape.dy+2*pad;
+            if((!frame.dc||frame.w<w||frame.h<h)&&!frame.init((w+255)&~255,(h+63)&~63)){
+                ShowWindow(layer,SW_HIDE);theme=-1;return;
+            }
+            int mid=std::min(pad+radius+3,(w-1)/2);
+            {
+                gp::Bitmap image(2*mid+1,h,frame.w*4,PixelFormat32bppPARGB,(BYTE*)frame.bits);
+                G g(&image);prep(g,1);g.Clear(ink(0,0));
+                auto border=[&](float extra,float drop,C color,C line=ink(0,0)){
+                    box(g,pad-extra,pad-extra+drop,2*(mid-pad)+1+extra*2,shape.dy+extra*2,radius+extra,color,line);
+                };
+                for(int i=9;i>0;--i)border(i*s,2.5f*s,ink(0x120c24,(10-i)*(dark()?2:1)));
+                // The anti-aliased rim covers the native control's binary edge.
+                border(1.5f*s,0,panel(),fg(dark()?45:35));
+                g.SetCompositingMode(gp::CompositingModeSourceCopy);
+                border(-1.5f*s,0,ink(0,0));
+            }
+            for(int y=0;y<h;++y){
+                auto row=frame.bits+frame.w*y;
+                memmove(row+w-mid,row+mid+1,mid*sizeof(DWORD));
+                std::fill(row+mid+1,row+w-mid,row[mid]);
+            }
+            POINT src{};SIZE sz{w,h};BLENDFUNCTION alpha{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+            if(!UpdateLayeredWindow(layer,nullptr,nullptr,&sz,frame.dc,&src,0,&alpha,ULW_ALPHA)){
+                ShowWindow(layer,SW_HIDE);theme=-1;return;
+            }
+        }
+        SetWindowPos(layer,bar,shape.x-pad,shape.y-pad,0,0,SWP_SHOWWINDOW|SWP_NOACTIVATE|SWP_NOSIZE);
+    }
+};
 struct Dock {
     MainWindow* win=nullptr;
     Surface scratch;
+    DockRim rim;
+    bool floating=false,folding=false,collapsed=false;
+    Spring fold{0,0,0,190};
+    // Travel is the range of valid origins in frame coordinates. A fraction
+    // survives DPI changes, closing the sidebar and resizing the document.
+    Rect travel;
+    Spring across{0,.5f,.5f,185},along{0,1,1,185};
+    Point pressAt;
+    PointF pressOrigin;
+    bool dragging=false,movePending=false;
+    void loadPlacement(){
+        auto prefs=gGlobalPrefs;
+        if(!prefs)return;
+        auto ratio=[](float value,float fallback){return value>=0&&value<=1?value:fallback;};
+        across.move(ratio(prefs->floatingToolbarX,.5f),true);
+        along.move(ratio(prefs->floatingToolbarY,1.f),true);
+        collapsed=prefs->floatingToolbarCollapsed;
+    }
+    void saveOrigin(){
+        auto prefs=gGlobalPrefs;
+        if(!prefs||(prefs->floatingToolbarX==across.to&&prefs->floatingToolbarY==along.to))return;
+        prefs->floatingToolbarX=across.to;
+        prefs->floatingToolbarY=along.to;
+        ScheduleSaveSettings();
+    }
+    Point origin()const{
+        return {travel.x+px(travel.dx*std::clamp(across.val(),0.f,1.f)),
+                travel.y+px(travel.dy*std::clamp(along.val(),0.f,1.f))};
+    }
+    Point pointer(LPARAM l)const{
+        POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        MapWindowPoints(win->hwndToolbar,win->hwndFrame,&p,1);
+        return {p.x,p.y};
+    }
+    void place(){
+        movePending=across.running()||along.running();
+        Point at=origin();
+        int x=at.x+rim.clip.x,y=at.y+rim.clip.y;
+        if(rim.last.x==x&&rim.last.y==y)return;
+        // Move both siblings in one transaction. No toolbar re-layout,
+        // bitmap allocation or re-render of the shadow while dragging.
+        DeferWinPosHelper batch;
+        constexpr UINT flags=SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSIZE;
+        batch.SetWindowPos(win->hwndReBar,nullptr,at.x,at.y,0,0,flags);
+        if(rim.layer){
+            int pad=DpiScale(win->hwndReBar,13);
+            batch.SetWindowPos(rim.layer,nullptr,x-pad,y-pad,0,0,flags);
+        }
+        batch.End();
+        rim.last.x=x;rim.last.y=y;
+        UpdateWindow(win->hwndCanvas);
+    }
+    void resetOrigin(){
+        bool snap=!Mo::animate(win->hwndToolbar,pulse);
+        across.move(.5f,snap);along.move(1,snap);
+        saveOrigin();
+        place();
+    }
+    bool canDrag(int cmd)const{
+        return floating&&(dragSurface(cmd)||(cmd==foldCell&&fold.to));
+    }
+    void beginDrag(LPARAM l){
+        pressAt=pointer(l);
+        pressOrigin={across.val(),along.val()};
+        dragging=false;
+    }
+    void drag(LPARAM l,bool final){
+        Point pt=pointer(l);
+        int dx=pt.x-pressAt.x,dy=pt.y-pressAt.y;
+        bool first=!dragging;
+        if(first&&std::max(abs(dx),abs(dy))<DpiScale(win->hwndToolbar,3))return;
+        dragging=true;
+        // Preserve the untouched axis exactly, even with an odd pixel range.
+        if(travel.dx)across.move(std::clamp(pressOrigin.x+float(dx)/travel.dx,0.f,1.f),true);
+        if(travel.dy)along.move(std::clamp(pressOrigin.y+float(dy)/travel.dy,0.f,1.f),true);
+        // First and last samples are immediate. Coalesce high-rate mouse
+        // input to the display clock between them.
+        movePending=true;
+        if(first||final||!Mo::animate(win->hwndToolbar,pulse))place();
+        if(final)saveOrigin();
+    }
+    bool editing()const{
+        HWND focus=GetFocus();
+        return focus&&(focus==win->hwndPageEdit||focus==win->hwndFindEdit);
+    }
+    void toggleFold(){
+        collapsed=!fold.to;
+        if(gGlobalPrefs&&gGlobalPrefs->floatingToolbarCollapsed!=collapsed){
+            gGlobalPrefs->floatingToolbarCollapsed=collapsed;
+            ScheduleSaveSettings();
+        }
+        retract(collapsed);
+    }
+    void retract(bool hide,bool snap=false){
+        if(!floating||(!snap&&fold.to==float(hide)))return;
+        if(hide&&editing())SetFocus(win->hwndFrame);
+        cancelTip();
+        fold.move(hide?1.f:0.f,snap);
+        folding=fold.running();
+        if(folding&&!Mo::animate(win->hwndToolbar,pulse)){fold.move(fold.to,true);folding=false;}
+        if(!folding)rim.sync(win,fold.to);
+        InvalidateRect(win->hwndToolbar,nullptr,FALSE);
+    }
     static constexpr int capacity=36;
     Cell cells[capacity]{};int n=0,hot=0,down=0;
     Spring progress;
@@ -117,6 +309,7 @@ struct Dock {
     bool progressMoving=false;
     bool tick(HWND h){
         bool active=false;
+        if(movePending)place();
         double now=nowMs();
         for(int i=0;i<n;i++)if(bands[i].dirty){
             auto& band=bands[i];
@@ -132,7 +325,12 @@ struct Dock {
             InvalidateRect(h,&strip,FALSE);
             progressMoving=progress.running();
         }
-        return active||progressMoving;
+        if(folding){
+            folding=fold.running();
+            rim.sync(win,folding?fold.val():fold.to);
+            InvalidateRect(h,nullptr,FALSE);
+        }
+        return active||progressMoving||folding||movePending;
     }
     float start[8]{},end[8]{};int groups=0;
     HWND tip=nullptr;HFONT font=nullptr;float prevW=0;
@@ -160,10 +358,16 @@ struct Dock {
         HWND h=win->hwndToolbar;POINT mouse{};GetCursorPos(&mouse);
         if(WindowFromPoint(mouse)!=h)return;
         float s=scale(h);auto r=WindowRect(h),frame=WindowRect(win->hwndFrame);
-        auto a=new Hint;a->title=c->tip;
-        int width=px(24*s)+HwndMeasureText(h,ToUtf8Temp(c->tip),font).dx,height=px(32*s);
+        // Cell tips are literals or retained by the translation cache.
+        auto title=hot==foldCell&&fold.to?ui("Expand toolbar","展开工具栏","Expand toolbar"):c->tip;
+        int width=px(24*s)+HwndMeasureText(h,ToUtf8Temp(title),font).dx,height=px(32*s);
         int x=std::max(frame.x+12,std::min(r.x+px((c->x+c->w*.5f)*s)-width/2,frame.x+frame.dx-width-12)),y=r.y+r.dy+4;
-        tip=surfaceWnd(win->hwndFrame,L"MoPDF.Hint",hintProc,a,x,y,width,height,WS_EX_LAYERED|WS_EX_TRANSPARENT);
+        if(floating){
+            auto canvas=WindowRect(win->hwndCanvas);
+            int gap=px(6*s);
+            y=r.y+r.dy/2>=canvas.y+canvas.dy/2?r.y-height-gap:r.y+r.dy+gap;
+        }
+        tip=surfaceWnd(win->hwndFrame,L"MoPDF.Hint",hintProc,const_cast<wchar_t*>(title),x,y,width,height,WS_EX_LAYERED|WS_EX_TRANSPARENT);
         if(tip){
             mountGlass(tip,win->hwndFrame,9);ShowWindow(tip,SW_SHOWNOACTIVATE);
             SetTimer(h,pulse+2,3500,nullptr);
@@ -171,6 +375,7 @@ struct Dock {
     }
     Cell* get(int cmd){for(int i=0;i<n;i++)if(cells[i].cmd==cmd)return cells+i;return nullptr;}
     bool enabled(int cmd){
+        if(cmd==CmdCaptureRegion)return canCaptureRegion(win);
         if(cmd==undoCell)return canMark(win)&&CanUndoAnnotation(win->AsFixed()->GetEngine());
         if(cmd==redoCell)return canMark(win)&&CanRedoAnnotation(win->AsFixed()->GetEngine());
         if(cmd==CmdSaveAnnotations)return GetWindowTextLengthW(win->hwndTbWarningMsg)>0;
@@ -179,22 +384,34 @@ struct Dock {
         return state==-1||((state&TBSTATE_ENABLED)&&!(state&TBSTATE_HIDDEN));
     }
     int hit(float x,float y,float h){
-        if(fabsf(y-h*.5f)>19)return 0;
-        for(int i=0;i<n;i++){auto& c=cells[i];if(x>=c.x&&x<c.x+c.w&&enabled(c.cmd))return c.cmd;}
-        return 0;
+        if(floating&&fold.to){
+            auto grip=get(foldCell);
+            return grip&&fabsf(x-grip->x-grip->w/2)<=18&&fabsf(y-h*.5f)<=16?foldCell:0;
+        }
+        if(fabsf(y-h*.5f)<=19){
+            for(int i=0;i<n;i++){
+                auto& c=cells[i];
+                // Disabled controls still own their space. Only gaps and padding drag.
+                if(x>=c.x&&x<c.x+c.w)return enabled(c.cmd)?c.cmd:0;
+            }
+        }
+        return floating?blankCell:0;
     }
     void layout(){
         HWND hwnd=win->hwndToolbar;
         if(!hwnd||!win->hwndPageEdit||!win->hwndFindEdit)return;
         int dpi=DpiGet(hwnd);
-        float s=dpi/96.f;Rect r=ClientRect(hwnd);float W=r.dx/s;
-        if(W<20)return;
+        float s=dpi/96.f;Rect r=ClientRect(hwnd);float full=r.dx/s;
+        if(full<20)return;
+        // Reserve permanent space for region capture and the floating grip
+        // before letting less common actions flow into their overflow menu.
+        float W=full-34-(floating?30:0);
         bool changed=fontDpi!=dpi;
         updateFont(hwnd,dpi);
         int prevCount=n;n=groups=0;
         bool dirty=GetWindowTextLengthW(win->hwndTbWarningMsg)>0,tools=canMark(win);
         bool wide=W>925,slim=tools&&W<850;
-        float x=W>680?(slim?10.f:14.f):6.f;
+        float x=floating?5.f:W>680?(slim?10.f:14.f):6.f;
         float gap=W>760&&!slim?10.f:5.f;
         auto add=[&](int id,int ico,const wchar_t* title,float w=34.f){
             // A single moving highlight for adjacent actions. Never travel
@@ -207,30 +424,54 @@ struct Dock {
         };
         auto begin=[&](){start[groups]=x;x+=3;};
         auto finish=[&](){x+=3;end[groups++]=x;x+=gap;};
-        if(W>530){
+        if(floating){
+            add(gripCell,0,ui("Move toolbar","拖动工具栏 · 双击恢复底部居中","Drag toolbar · Double-click to reset"),26);
+            x+=3;
+        }
+        if(W>(floating?488:530)){
             add(CmdOpenFile,0xe8b7,ui("Open","打开文件   Ctrl + O","Open   Ctrl + O"),wide?78.f:38.f);x+=slim?6.f:8.f;
         }
-        if(W>316){
+        int count=win->ctrl?win->ctrl->PageCount():0;
+        float step=slim?25.f:30.f;
+        auto dm=win->AsFixed();
+        bool reverse=dm&&dm->IsComic()&&dm->GetDisplayR2L();
+        auto arrow=[&](bool left){
+            bool prev=left!=reverse;
+            add(prev?CmdGoToPrevPage:CmdGoToNextPage,left?0xe76b:0xe76c,
+                prev?ui("Previous Page","上一页","Previous page"):ui("Next Page","下一页","Next page"),step);
+        };
+        int digits=1;
+        for(int value=count;value>=10;value/=10)++digits;
+        float pageWidth=std::max(slim?33.f:38.f,10.f+9.f*digits);
+        float totalWidth=std::max(slim?34.f:37.f,15.f+9.f*digits);
+        bool fullscreen=W>500;
+        float right=W-12-(W>250?36:0)-(fullscreen?36:0);
+        // The floating toolbar shares the viewport with the bookmarks pane.
+        // Always leave room for the compact annotation menu before fitting
+        // optional groups, including at intermediate resize widths.
+        constexpr float toolMenuWidth=40;
+        auto available=[&](){return right-x-(tools?toolMenuWidth+12:0);};
+        float nav=6+2*step+pageWidth+totalWidth+gap;
+        if(W>316&&right-x>=nav+111){
             add(CmdToggleBookmarks,0xe8fd,ui("Bookmarks","文档目录   F12","Outline   F12"));
             if(W>1070)add(CmdPrint,0xe749,ui("Print","打印   Ctrl + P","Print   Ctrl + P"));
             x+=slim?6.f:8.f;
         }
-        int count=win->ctrl?win->ctrl->PageCount():0;
-        if(W>208){
-            begin();add(CmdGoToPrevPage,0xe76b,ui("Previous Page","上一页","Previous page"),slim?25.f:30.f);
-            int digits=1;
-            for(int value=count;value>=10;value/=10)++digits;
-            add(pageCell,0,L"",std::max(slim?33.f:38.f,10.f+9.f*digits));
-            add(totalCell,0,ui("Go to page","跳转到页   Ctrl + G","Go to page   Ctrl + G"),
-                std::max(slim?34.f:37.f,15.f+9.f*digits));
-            add(CmdGoToNextPage,0xe76c,ui("Next Page","下一页","Next page"),slim?25.f:30.f);finish();
+        if(available()>=nav-totalWidth+69){
+            bool total=available()>=nav+69;
+            begin();arrow(true);
+            add(pageCell,0,L"",pageWidth);
+            if(total)add(totalCell,0,ui("Go to page","跳转到页   Ctrl + G","Go to page   Ctrl + G"),totalWidth);
+            arrow(false);finish();
+        }else if(available()>=pageWidth+6+gap+69){
+            begin();add(pageCell,0,L"",pageWidth);finish();
         }
-        if(W>(count>999?436:415)){
+        if(W>(count>999?436:415)&&available()>=(slim?134:147)+gap){
             begin();add(CmdZoomOut,0xe738,ui("Zoom Out","缩小   Ctrl + −","Zoom out   Ctrl + −"));
             add(CmdZoomCustom,0,ui("Zoom","缩放与适配","Zoom & fit"),slim?60.f:73.f);
             add(CmdZoomIn,0xe710,ui("Zoom In","放大   Ctrl + +","Zoom in   Ctrl + +"));finish();
-        }else add(CmdZoomCustom,0,ui("Zoom","缩放","Zoom"),69);
-        if(W>(tools?866:677)&&!win->AsChm()){
+        }else if(available()>=69)add(CmdZoomCustom,0,ui("Zoom","缩放","Zoom"),69);
+        if(W>(tools?866:677)&&!win->AsChm()&&available()>=74+gap){
             begin();
             add(CmdZoomFitWidthAndContinuous,0xe9a6,ui("Fit Width","适合宽度，连续阅读","Fit width"));
             add(CmdZoomFitPageAndSinglePage,0xe9a7,ui("Fit Page","整页阅读","Fit page"));
@@ -240,15 +481,15 @@ struct Dock {
             }
             finish();
         }
-        if((dirty||tools)&&W>535){add(CmdSaveAnnotations,0xe74e,ui("Save...","保存标注   Ctrl + Shift + S","Save annotations   Ctrl + Shift + S"),W<850?30.f:34.f);x+=6;}
-        float right=W-12-36-(W>500?36:0);
-        bool gear=right-x>=43;
+        if((dirty||tools)&&W>535&&available()>=40){add(CmdSaveAnnotations,0xe74e,ui("Save...","保存标注   Ctrl + Shift + S","Save annotations   Ctrl + Shift + S"),W<850?30.f:34.f);x+=6;}
+        bool gear=available()>=(floating?36:43);
         if(gear)right-=36;
         bool search=NeedsFindUI(win);
-        if(tools&&right-x>51){
+        if(tools&&right-x>=toolMenuWidth+12){
             // Budget full-size targets first. Both pen chevrons together take
             // one slot. Overflow keeps the same commands, shortcuts and state.
-            float room=right-x-(search?47:0)-6-gap;
+            float findBudget=floating&&W>1030&&right-x>=340?126.f:47.f;
+            float room=right-x-(search?findBudget:0)-6-gap;
             int slots=std::clamp((int)(room/31.f),0,11);
             auto handTip=ui("Hand tool","手形工具 · 拖动页面，双击笔迹或图形进行调整","Hand tool · Pan or double-click a drawing to edit");
             if(slots>=2){
@@ -258,9 +499,9 @@ struct Dock {
                 if(slots>=10)add(redoCell,0xe7a6,ui("Redo","重做标注   Ctrl + Shift + Z","Redo annotation   Ctrl + Shift + Z"),width);
                 add(handCell,0,handTip,width);
                 if(slots>=4)add(markerCell,0xe7e6,ui("&Highlight","荧光笔","Highlighter"),width);
-                if(slots>=5)add(markerOptions,0xe70d,ui("Highlight color","荧光笔颜色与粗细","Highlighter options"),width*.5f);
+                if(slots>=5)add(markerOptions,0xe70d,ui("Highlight color","荧光笔样式","Highlighter options"),width*.5f);
                 if(slots>=3)add(penCell,0xe70f,ui("Draw","绘制","Draw"),slots==11?2*width:width);
-                if(slots>=5)add(penOptions,0xe70d,ui("Pen color","画笔颜色与粗细","Pen options"),width*.5f);
+                if(slots>=5)add(penOptions,0xe70d,ui("Pen color","画笔样式","Pen options"),width*.5f);
                 if(slots>=7)add(eraserCell,0xe75c,ui("Eraser","橡皮擦 · 笔迹、高亮、图形和便笺","Erase ink, highlights, shapes and notes"),width);
                 if(slots>=8)add(writeCell,0xe8d2,ui("&Free Text","添加文字","Add text"),width);
                 if(slots>=10)add(shapeCell,0xe7a8,ui("Shapes","图形与便笺","Shapes and notes"),width);
@@ -268,7 +509,7 @@ struct Dock {
                 if(slots<10)add(toolsCell,0xe712,ui("Annotations","更多标注工具","More tools"),width);
                 finish();
             }else{
-                add(toolsCell,0xe70f,ui("Annotations","标注工具","Annotation tools"),40);
+                add(toolsCell,0xe70f,ui("Annotations","标注工具","Annotation tools"),toolMenuWidth);
                 x+=6;
             }
         }
@@ -281,10 +522,12 @@ struct Dock {
             if(arrows){add(CmdFindPrev,0xe70e,ui("Find Previous","上一项","Previous match"),27);add(CmdFindNext,0xe70d,ui("Find Next","下一项","Next match"),27);}
             finish();
         }else if(search&&space>31){x=right-40;add(CmdFindFirst,0xe721,L"Ctrl + F");}
-        x=std::max(x-3,right);
+        x=std::max(0.f,right);
+        add(CmdCaptureRegion,0xe722,ui("Capture region","区域截图   Ctrl + Shift + C","Capture region   Ctrl + Shift + C"));
         if(gear)add(CmdCommandPalette,0xe713,ui("&Settings","设置   Ctrl + K","Settings   Ctrl + K"),36);
-        add(CmdSelectNextTheme,dark()?0xe706:0xe708,ui("Select next theme","切换明暗主题","Switch theme"),36);
-        if(W>500)add(CmdToggleFullscreen,0xe740,ui("Toggle Fullscreen","全屏   F11","Fullscreen   F11"),36);
+        if(W>250)add(CmdSelectNextTheme,dark()?0xe706:0xe708,ui("Select next theme","切换明暗主题","Switch theme"),36);
+        if(fullscreen)add(CmdToggleFullscreen,0xe740,ui("Toggle Fullscreen","全屏   F11","Fullscreen   F11"),36);
+        if(floating)add(foldCell,0xe70d,ui("Collapse toolbar","收起工具栏","Collapse toolbar"),30);
         if(changed||prevCount!=n){
             for(auto& b:bands)b={};
             hover={};pressed={};hot=down=0;cancelTip();
@@ -300,22 +543,34 @@ struct Dock {
                 if(er.left!=X||er.top!=Y||er.right-er.left!=cw||er.bottom-er.top!=eh)
                     SetWindowPos(edit,nullptr,X,Y,cw,eh,SWP_NOACTIVATE|SWP_NOZORDER);
             }
+            if(!c&&GetFocus()==edit)SetFocus(win->hwndFrame);
             if(!!(GetWindowLongW(edit,GWL_STYLE)&WS_VISIBLE)!=!!c)ShowWindow(edit,c?SW_SHOWNA:SW_HIDE);
         };
         position(pageCell,win->hwndPageEdit);position(findCell,win->hwndFindEdit);
-        float target=count?win->ctrl->CurrentPageNo()/(float)count:0;
-        progress.move(target,prevW==0);prevW=W;
-        progressMoving=progress.running();
-        if(progressMoving)Mo::animate(hwnd,pulse);
+        if(!floating){
+            float target=count?win->ctrl->CurrentPageNo()/(float)count:0;
+            progress.move(target,prevW==0);prevW=W;
+            progressMoving=progress.running();
+            if(progressMoving)Mo::animate(hwnd,pulse);
+        }
         InvalidateRect(hwnd,nullptr,FALSE);
     }
     void paintProgress(G& g,float W,float H){
+        if(floating)return;
         stroke(g,0,H-.5f,W,H-.5f,rule());
         float p=progress.val();
         if(p>0)stroke(g,0,H-1,W*p,H-1,violet(165),1.6f);
     }
     void paint(G& g,float W,float H,float s,const RECT* dirty){
         float mid=H/2;g.Clear(panel());
+        if(floating&&fold.to&&!folding){
+            float cx=W-27;
+            int pos=index(foldCell);
+            float over=pos>=0?hover.tint(pos):0;
+            box(g,cx-16,mid-15,32,30,14,violet(px(36*over)));
+            symbol(g,0xe70e,cx,mid-1.5f*over,14,violet());
+            return;
+        }
         if(dirty&&dirty->top>=px((H-3)*s)){paintProgress(g,W,H);return;}
         auto visible=[&](float x,float w){return !dirty||((x+w+3)*s>dirty->left&&(x-3)*s<dirty->right);};
         for(int i=0;i<groups;i++){
@@ -374,6 +629,22 @@ struct Dock {
             }
             if(cmd==findCell){symbol(g,0xe721,c.x+15,mid,15,GetFocus()==win->hwndFindEdit?violet():low());continue;}
             if(cmd==CmdFindToggleMatchCase){text(g,L"Aa",c.x,mid-15,c.w,30,14,col,true,true,true);continue;}
+            if(cmd==CmdCaptureRegion){
+                captureGlyph(g,cx,mid,col,7.5f-push+1.1f*t);
+                continue;
+            }
+            if(cmd==gripCell){
+                float step=5.3f+.55f*t-.55f*push,r=1.48f+.12f*t;
+                gp::SolidBrush dot(ink(blend(colors().low,colors().accent,tone),202+tone/5));
+                for(int j=-1;j<=1;++j)for(int k:{-1,1})
+                    g.FillEllipse(&dot,cx+k*.5f*step-r,mid+j*step-r,2*r,2*r);
+                continue;
+            }
+            if(cmd==foldCell){
+                auto old=g.Save();
+                g.TranslateTransform(cx,mid+1.4f*t);g.RotateTransform(90.f+180.f*fold.val());
+                chevron(g,0,0,col,1.5f);g.Restore(old);continue;
+            }
             if(cmd==CmdSaveAnnotations&&ok){box(g,c.x,mid-16,c.w,32,9,ink(0xffa934,64));col=ink(0xf19426);}
             if(penCellId(cmd)&&win->CurrentTab()){
                 drawTool(g,win->CurrentTab()->tools,cmd,cx,mid,c.w,col,t);
@@ -397,7 +668,7 @@ struct Dock {
             auto state=g.Save();
             if(cmd==CmdRotateLeft){g.TranslateTransform(cx*2,0);g.ScaleTransform(-1,1);}
             bool page=cmd==CmdGoToNextPage||cmd==CmdGoToPrevPage,find=cmd==CmdFindPrev||cmd==CmdFindNext;
-            float offset=(cmd==CmdGoToPrevPage||cmd==CmdFindPrev?-1.9f:1.9f)*t;
+            float offset=(c.icon==0xe76b||cmd==CmdFindPrev?-1.9f:1.9f)*t;
             symbol(g,c.icon,cx+(page?offset:0),mid+(find?offset:0),(page||find?12.f:16.f)-px(push*3)*.5f,col);
             g.Restore(state);
         }
@@ -411,6 +682,7 @@ static POINT themeOrigin(MainWindow* win){
 }
 static void doCell(Dock* d,int cmd){
     auto win=d->win;HWND h=win->hwndToolbar;auto c=d->get(cmd);if(!c)return;
+    if(cmd==foldCell){d->toggleFold();return;}
     if(penCellId(cmd)){
         POINT pt{px((c->x+c->w/2-95)*scale(h)),ClientRect(h).dy-3};ClientToScreen(h,&pt);
         choosePen(win,cmd,pt);return;
@@ -438,14 +710,32 @@ static LRESULT CALLBACK dockProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWO
     auto d=(Dock*)data;
     switch(m){
         case WM_ERASEBKGND:return TRUE;
+        case dockEditFocus:
+            // Ctrl+G/F borrows the full dock. Let focus settle between edit
+            // fields before restoring the user's choice, without saving it.
+            if(d->floating&&d->collapsed){
+                if(w&&d->fold.to)d->retract(false,true);
+                if(!w&&!d->down&&!d->editing())d->retract(true);
+            }
+            return 0;
         case WM_PAINT:case WM_PRINTCLIENT:{
+            if(d->floating&&d->rim.theme!=schemeIndex())d->rim.sync(d->win,d->fold.val());
             RECT dirty{};
             bool partial=m==WM_PAINT&&GetUpdateRect(h,&dirty,FALSE);
             return render(h,m,w,[&](G& g,float W,float H,float s){d->paint(g,W,H,s,partial?&dirty:nullptr);},&d->scratch);
         }
         case WM_SIZE:case WM_DPICHANGED_AFTERPARENT:{
-            auto v=DefSubclassProc(h,m,w,l);if(dock(h)==d)d->layout();return v;
+            auto v=DefSubclassProc(h,m,w,l);
+            if(dock(h)!=d)return v;
+            if(m==WM_DPICHANGED_AFTERPARENT){
+                updateDockHeight(d->win);
+                RelayoutWindow(d->win);
+            }
+            d->layout();return v;
         }
+        case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:
+            if(d->floating)return SendMessageW(d->win->hwndFrame,m,w,l);
+            break;
         case WM_CTLCOLOREDIT:{
             HDC dc=(HDC)w;SetBkColor(dc,tile().ToCOLORREF());SetDCBrushColor(dc,tile().ToCOLORREF());
             SetTextColor(dc,fg().ToCOLORREF());return (LRESULT)GetStockObject(DC_BRUSH);
@@ -459,15 +749,43 @@ static LRESULT CALLBACK dockProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWO
         if(w==pulse){
             if(!d->tick(h))Mo::stop(h,pulse);return 0;
         }break;
-        case WM_CAPTURECHANGED:d->pressCell(0);return 0;
+        case WM_CANCELMODE:
+            if(GetCapture()==h)ReleaseCapture();
+            break;
+        case WM_CAPTURECHANGED:
+            d->dragging=false;d->pressCell(0);
+            if(d->collapsed&&!d->fold.to)PostMessageW(h,dockEditFocus,FALSE,0);
+            return 0;
+        case WM_SETCURSOR:
+            if((HWND)w==h&&(dragSurface(d->hot)||d->dragging)){SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));return TRUE;}
+            break;
         case WM_MOUSEMOVE:case WM_MOUSELEAVE:case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_LBUTTONUP:{
+            if(d->canDrag(d->down)&&GetCapture()==h){
+                if(m==WM_MOUSELEAVE)return 0;
+                if(m==WM_MOUSEMOVE||m==WM_LBUTTONUP){
+                    d->drag(l,m==WM_LBUTTONUP);
+                    if(m==WM_MOUSEMOVE){
+                        SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));
+                        return 0;
+                    }
+                    if(d->dragging||dragSurface(d->down)){
+                        ReleaseCapture();
+                        d->setHot(0);
+                        return 0;
+                    }
+                }
+            }
             float s=scale(h);int cmd=m==WM_MOUSELEAVE?0:d->hit(GET_X_LPARAM(l)/s,GET_Y_LPARAM(l)/s,ClientRect(h).dy/s);
             if(d->hot!=cmd){
                 d->setHot(cmd);if(cmd)leave(h);
-                d->cancelTip();if(cmd)SetTimer(h,pulse+1,480,nullptr);
+                d->cancelTip();if(cmd&&cmd!=blankCell)SetTimer(h,pulse+1,480,nullptr);
             }
-            if(cmd)SetCursor(LoadCursorW(nullptr,IDC_HAND));
-            if(m==WM_LBUTTONDOWN||m==WM_LBUTTONDBLCLK){d->cancelTip();d->pressCell(cmd);if(cmd)SetCapture(h);
+            if(cmd)SetCursor(LoadCursorW(nullptr,dragSurface(cmd)?IDC_SIZEALL:IDC_HAND));
+            if(m==WM_LBUTTONDOWN||m==WM_LBUTTONDBLCLK){
+                d->cancelTip();
+                if(cmd==gripCell&&m==WM_LBUTTONDBLCLK){d->setHot(0);d->resetOrigin();return 0;}
+                d->pressCell(cmd);if(cmd)SetCapture(h);
+                if(d->canDrag(cmd))d->beginDrag(l);
                 if(cmd==CmdSelectNextTheme||cmd==CmdCommandPalette)prepareTheme(d->win->hwndFrame);
             }
             if(m==WM_LBUTTONUP){
@@ -483,10 +801,40 @@ static LRESULT CALLBACK dockProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWO
     return DefSubclassProc(h,m,w,l);
 }
 void layoutDock(MainWindow* win){if(auto d=dock(win->hwndToolbar))d->layout();}
+Rect floatingDockRect(MainWindow* win,Rect viewport){
+    HWND frame=win->hwndFrame;
+    int w=std::clamp(viewport.dx-std::max(DpiScale(frame,64),viewport.dx/8),1,DpiScale(frame,1432));
+    int h=WindowRect(win->hwndReBar).dy;
+    int side=std::min(DpiScale(frame,18),std::max(0,(viewport.dx-w)/2));
+    int top=std::min(DpiScale(frame,18),std::max(0,viewport.dy-h));
+    Rect travel(viewport.x+side,viewport.y+top,std::max(0,viewport.dx-w-2*side),
+                std::max(0,viewport.dy-h-top-DpiScale(frame,24)));
+    Point p(travel.x+travel.dx/2,travel.Bottom());
+    if(auto d=dock(win->hwndToolbar)){
+        d->travel=travel;
+        p=d->origin();
+    }
+    return Rect(p,Size(w,h));
+}
+void syncDockFrame(MainWindow* win,bool floating){
+    auto d=win->hwndToolbar?dock(win->hwndToolbar):nullptr;
+    if(!d)return;
+    if(d->floating!=floating){
+        d->floating=floating;
+        d->fold.move(floating&&d->collapsed&&!d->editing()?1.f:0.f,true);
+        d->folding=false;d->cancelTip();
+        d->movePending=false;d->dragging=false;
+        d->progressMoving=false;d->prevW=0;
+        if(GetCapture()==win->hwndToolbar)ReleaseCapture();
+        if(!floating)d->rim.clear(win->hwndReBar);
+        d->layout();
+    }
+    if(floating)d->rim.sync(win,d->fold.val());
+}
 void mountDock(MainWindow* win){
     HWND h=win->hwndToolbar;
     if(!h||dock(h))return;
-    auto d=new Dock;d->win=win;
+    auto d=new Dock;d->win=win;d->loadPlacement();
     if(!SetPropW(h,L"Mo.Dock",d)||!SetWindowSubclass(h,dockProc,1,(DWORD_PTR)d)){
         RemovePropW(h,L"Mo.Dock");delete d;return;
     }

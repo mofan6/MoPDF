@@ -374,6 +374,7 @@ struct RenderPageArgs {
     RectF* pageRect = nullptr;
     RenderTarget target = RenderTarget::View;
     RenderCancellation* cancellation = nullptr;
+    bool renderedWithPdfium = false;
 
     RenderPageArgs(int pageNo, float zoom, int rotation, RectF* pageRect = nullptr,
                    RenderTarget target = RenderTarget::View, RenderCancellation* cancellation = nullptr);

@@ -1,4 +1,4 @@
-# MoPDF 1.2.0 · Windows x64、x86 与 ARM64
+# MoPDF 1.2.1 · Windows x64、x86 与 ARM64
 
 当前版本修改于 2026-12-18。上游项目及第三方组件保留各自版权。发布或再分发时，请一并提供对应源代码和许可文本。
 
@@ -15,6 +15,12 @@
 3. 三种成品分别位于 out/mopdf、out/mopdf-x86、out/mopdf-arm64。日常增量编译可省略 --rebuild，改动引擎依赖、构建参数或生成文件时请全量编译。
 
 构建脚本读取 vs2022 下对应的 Release 配置，编译 C、C++、汇编和字体资源，再静态链接。应用入口为 src/MoPDFStartup.cpp，窗口与命令处理在 src/MoPDF.cpp。
+
+首次为某个架构构建阅读器时，脚本从 PyPI 下载对应架构的 pypdfium2 5.15.2 wheel 并校验 SHA-256。离线构建可预先将原始 wheel 放入上面的架构输出目录。脚本只提取 PDFium 原生库和许可文件，不安装 Python 包。Windows 阅读器仍为单个 EXE。通过 Visual Studio 直接编译且未嵌入资源时，渲染选项仅提供 MuPDF。
+
+首次用 PDFium 显示 PDF 时，阅读器将库解压到 `%LOCALAPPDATA%\MoPDF\Runtime`。每次加载前核对内置 SHA-256，失败则回退到 MuPDF。第三方许可包含在“关于”的许可文本中。
+
+Python 构建使用 zlib 无损压缩界面字体、翻译表、许可汇总和文档字体。文档字体按需解压，相同字体的别名共用一份数据。PDFium 使用已有的 LZMA 解码器。以上资源仍内嵌在 EXE 中，构建不裁剪字形或语言。直接用 Visual Studio 编译时使用原始资源。
 
 ## 本地回归测试
 
@@ -57,7 +63,7 @@
 
 ## 阅读窗口改造
 
-- 基于 2026-12-15 的 MoPDF 修改版。原生 C++ 编译，文档仍由原有引擎打开和渲染。未引入浏览器界面。
+- 基于 2026-12-15 的 MoPDF 修改版。原生 C++ 编译，PDF 默认由 MuPDF 渲染，也可在阅读设置中选择 PDFium。
 - MoSurface.h 声明接口，MoStudio.inl 由 MoPDF.cpp 引入。MoDraw.inl 提供 GDI+ 绘制函数，MoDock.inl 管理阅读工具栏和浮动提示，MoPanels.inl 使用原目录模型和键盘交互，MoMenu.inl 从现有菜单命令生成弹层，MoGlass.inl 处理对话框、辅助控件与提示。
 - MoType.inl 使用 DirectWrite 与 Direct2D 的 WIC 软件绘制目标。界面字体采用灰阶抗锯齿，小字号按尺寸选择 3 倍或 2 倍采样。DirectWrite 使用内存字体集合，GDI 与 GDI+ 在本进程注册资源 402。未安装全局字体。图标继续使用系统图标字形。字体缓存与图文缓存仅在进程内使用，关闭程序时释放。未改动 PDF 正文排版。
 - 复用文档缓冲区采样，在打开时生成磨砂表面，动画期间复用。主页的山水图按尺寸和 DPI 缓存。连续滚动按实际时间衰减，滚动条拖动即时跟随。

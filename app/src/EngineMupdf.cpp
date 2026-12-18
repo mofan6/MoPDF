@@ -35,6 +35,35 @@ extern "C" {
 #include "Settings.h"
 
 #include "utils/Log.h"
+#include "MoPdfium.inl"
+
+// MuPDF borrows these buffers, including from cloned contexts on worker
+// threads. Font aliases share one entry, keyed by the linked resource address.
+extern "C" const u8* mopdf_font_bytes(const u8* packed, int* size) {
+    struct Cache {
+        struct Font {
+            const u8* key;
+            ByteSlice bytes;
+        };
+        SRWLOCK lock = SRWLOCK_INIT;
+        Vec<Font> fonts;
+        ~Cache() {
+            for (auto& font : fonts) font.bytes.Free();
+        }
+    };
+    static Cache cache;
+    AcquireSRWLockExclusive(&cache.lock);
+    defer { ReleaseSRWLockExclusive(&cache.lock); };
+    for (const auto& font : cache.fonts) {
+        if (font.key != packed) continue;
+        *size = font.bytes.Size();
+        return font.bytes.data();
+    }
+    auto bytes = UnpackReaderData(packed, *size);
+    *size = bytes.Size();
+    if (!bytes.empty()) cache.fonts.Append({packed, bytes});
+    return bytes.data();
+}
 
 // A5
 static float layoutA5DxPt = 420.F;
@@ -1708,6 +1737,7 @@ fz_context* EngineMupdf::Ctx() const {
 
 EngineMupdf::~EngineMupdf() {
     EnterCriticalSection(&pagesAccess);
+    delete pdfiumView;
     ClearAnnotationHistory(this);
     DeleteVecMembers(annotationWrappers);
 
@@ -2985,6 +3015,7 @@ RectF EngineMupdf::Transform(const RectF& rect, int pageNo, float zoom, int rota
 }
 
 RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
+    args.renderedWithPdfium = false;
     auto ctx = Ctx();
     auto pageNo = args.pageNo;
 
@@ -3023,6 +3054,19 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
     }
     fz_matrix ctm = viewctm(page, zoom, rotation);
     fz_irect bbox = fz_round_rect(fz_transform_rect(pRect, ctm));
+
+    // Keep editing and print output on the authoritative document. PDFium
+    // reads the same immutable stream as MuPDF, including for embedded files.
+    if (pdfdoc && args.target == RenderTarget::View && AtomicBoolGet(&usePdfium) &&
+        !IsPasswordProtected() && !modifiedAnnotations && !annotationRevision && !disableAntiAlias) {
+        if (!pdfiumView) pdfiumView = new PdfiumView();
+        auto result = pdfiumView->render(this, args, bbox);
+        if (result) {
+            args.renderedWithPdfium = true;
+            return result;
+        }
+        if (args.cancellation && args.cancellation->IsAborted()) return nullptr;
+    }
 
     fz_colorspace* csRgb = fz_device_rgb(ctx);
     fz_irect ibounds = bbox;

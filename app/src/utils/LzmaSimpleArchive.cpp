@@ -70,8 +70,8 @@ u32 lzma_crc32(u32 crc32, const u8* data, size_t data_len) {
 #define LZMA_HEADER_SIZE (1 + LZMA_PROPS_SIZE)
 
 // the first compressed byte indicates whether compression is LZMA (0), LZMA+BJC (1) or none (-1)
-static bool Decompress(const u8* compressed, size_t compressedSize, u8* uncompressed, size_t uncompressedSize,
-                       Allocator* allocator) {
+bool Decompress(const u8* compressed, size_t compressedSize, u8* uncompressed, size_t uncompressedSize,
+                Allocator* allocator) {
     if (compressedSize < 1) {
         return false;
     }

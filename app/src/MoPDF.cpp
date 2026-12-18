@@ -32,6 +32,7 @@
 #include "utils/Archive.h"
 #include "utils/Timer.h"
 #include "utils/LzmaSimpleArchive.h"
+#include "utils/ZipUtil.h"
 
 #include "wingui/UIModels.h"
 #include "wingui/Layout.h"
@@ -549,6 +550,13 @@ void RememberDefaultWindowPosition(MainWindow* win) {
         return;
     }
 
+    gGlobalPrefs->sidebarDx = WindowRect(win->hwndTocBox).dx;
+    if (!gGlobalPrefs->rememberWindowPosition) {
+        gGlobalPrefs->windowPos = {};
+        gGlobalPrefs->windowState = WIN_STATE_NORMAL;
+        return;
+    }
+
     if (win->presentation) {
         gGlobalPrefs->windowState = win->windowStateBeforePresentation;
     } else if (win->isFullScreen) {
@@ -558,8 +566,6 @@ void RememberDefaultWindowPosition(MainWindow* win) {
     } else if (!IsIconic(win->hwndFrame)) {
         gGlobalPrefs->windowState = WIN_STATE_NORMAL;
     }
-
-    gGlobalPrefs->sidebarDx = WindowRect(win->hwndTocBox).dx;
 
     /* don't update the window's dimensions if it is maximized, mimimized or fullscreened */
     if (WIN_STATE_NORMAL == gGlobalPrefs->windowState && !IsIconic(win->hwndFrame) && !win->presentation) {
@@ -1126,7 +1132,7 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
     if (!fs && gGlobalPrefs->rememberStatePerDocument) {
         const char* fn = args->FilePath();
         fs = gFileHistory.FindByPath(fn);
-        if (fs) {
+        if (fs && gGlobalPrefs->rememberWindowPosition) {
             if (fs->windowPos.IsEmpty()) {
                 fs->windowPos = gGlobalPrefs->windowPos;
             }
@@ -1143,23 +1149,15 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
     int rotation = 0;
     const char* path = args->FilePath();
     bool showToc = showTocByDefault(path);
-    bool showAsFullScreen = WIN_STATE_FULLSCREEN == gGlobalPrefs->windowState;
-    int showType = SW_NORMAL;
-    if (gGlobalPrefs->windowState == WIN_STATE_MAXIMIZED || showAsFullScreen) {
-        showType = SW_MAXIMIZE;
-    }
+    bool restorePlacement = fs && gGlobalPrefs->rememberWindowPosition;
+    int placement = restorePlacement ? fs->windowState : gGlobalPrefs->windowState;
+    bool showAsFullScreen = placement == WIN_STATE_FULLSCREEN;
+    int showType = showAsFullScreen || placement == WIN_STATE_MAXIMIZED ? SW_MAXIMIZE : SW_NORMAL;
+    if (restorePlacement && placement == WIN_STATE_MINIMIZED) showType = SW_MINIMIZE;
 
     if (fs) {
         ss.page = fs->pageNo;
         displayMode = DisplayModeFromString(fs->displayMode, DisplayMode::Automatic);
-        showAsFullScreen = WIN_STATE_FULLSCREEN == fs->windowState;
-        if (fs->windowState == WIN_STATE_NORMAL) {
-            showType = SW_NORMAL;
-        } else if (fs->windowState == WIN_STATE_MAXIMIZED || showAsFullScreen) {
-            showType = SW_MAXIMIZE;
-        } else if (fs->windowState == WIN_STATE_MINIMIZED) {
-            showType = SW_MINIMIZE;
-        }
         showToc = fs->showToc;
         if (win->ctrl && win->presentation) {
             showToc = tab->showTocPresentation;
@@ -1195,8 +1193,7 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
                 dpi = DpiGetForHwnd(win->hwndFrame);
             }
             dm->SetInitialViewSettings(displayMode, ss.page, win->GetViewPortSize(), dpi);
-            // TODO: also expose Manga Mode for image folders?
-            if (tab->GetEngineType() == kindEngineComicBooks || tab->GetEngineType() == kindEngineImageDir) {
+            if (dm->IsComic()) {
                 dm->SetDisplayR2L(fs ? fs->displayR2L : gGlobalPrefs->comicBookUI.cbxMangaMode);
             }
             if (prevCtrl && prevCtrl->AsFixed() && str::Eq(win->ctrl->GetFilePath(), prevCtrl->GetFilePath())) {
@@ -1271,7 +1268,7 @@ static void ReplaceDocumentInCurrentTab(LoadArgs* args, DocController* ctrl, Fil
         shouldPlace = false;
     }
     if (shouldPlace) {
-        if (args->isNewWindow && fs && !fs->windowPos.IsEmpty() && showType == SW_NORMAL) {
+        if (args->isNewWindow && restorePlacement && !fs->windowPos.IsEmpty() && showType == SW_NORMAL) {
             // Make sure it doesn't have a position like outside of the screen etc.
             Rect rect = ShiftRectToWorkArea(fs->windowPos);
             // This shouldn't happen until !win.IsAboutWindow(), so that we don't
@@ -1604,10 +1601,12 @@ MainWindow* CreateAndShowMainWindow(SessionData* data) {
     // CreateMainWindow shouldn't change the windowState value
     ReportIf(windowState != gGlobalPrefs->windowState);
 
-    if (data) {
+    if (data && gGlobalPrefs->rememberWindowPosition) {
         windowState = data->windowState;
-        Rect rect = ShiftRectToWorkArea(data->windowPos);
-        RestoreFrameBounds(win->hwndFrame, rect);
+        if (!data->windowPos.IsEmpty()) {
+            Rect rect = ShiftRectToWorkArea(data->windowPos);
+            RestoreFrameBounds(win->hwndFrame, rect);
+        }
         // TODO: also restore data->sidebarDx
     }
 
@@ -2280,6 +2279,26 @@ void MainWindowRerender(MainWindow* win, bool includeNonClientArea) {
         win->RedrawAllIncludingNonClient();
     } else {
         win->RedrawAll(true);
+    }
+}
+
+bool Mo::pdfiumAvailable() {
+    return CanAccessDisk() && FindResourceW(nullptr, MAKEINTRESOURCEW(409), RT_RCDATA);
+}
+
+void Mo::refreshPdfRenderer() {
+    bool enable = gGlobalPrefs->usePdfium && pdfiumAvailable();
+    if (!SetPdfiumRendering(enable) || !gRenderCache) return;
+    for (auto win : gWindows) {
+        for (auto tab : win->Tabs()) {
+            auto dm = tab->AsFixed();
+            if (!dm || tab->GetEngineType() != kindEngineMupdf) continue;
+            if (dm == win->ctrl) MainWindowRerender(win, false);
+            else {
+                gRenderCache->CancelRendering(dm);
+                gRenderCache->FreeForDisplayModel(dm);
+            }
+        }
     }
 }
 
@@ -3694,7 +3713,8 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars = true, int sideb
     bool showMoToolbar = gGlobalPrefs->showToolbar && !win->presentation && !win->isFullScreen && !win->IsCurrentTabAbout();
     if(win->hwndReBar && (bool)(GetWindowLongW(win->hwndReBar,GWL_STYLE) & WS_VISIBLE)!=showMoToolbar)
         ShowWindow(win->hwndReBar,showMoToolbar?SW_SHOWNOACTIVATE:SW_HIDE);
-    if (showMoToolbar) {
+    bool floating = showMoToolbar && gGlobalPrefs->floatingToolbar;
+    if (showMoToolbar && !floating) {
         Rect rcRebar = WindowRect(win->hwndReBar);
         if (updateToolbars && (!win->liveResize || rcRebar.dx != rc.dx)) {
             dh.SetWindowPos(win->hwndReBar, nullptr, rc.x, rc.y, rc.dx, rcRebar.dy, SWP_NOZORDER);
@@ -3769,8 +3789,15 @@ static void RelayoutFrame(MainWindow* win, bool updateToolbars = true, int sideb
     }
 
     if (resizeCanvas) placePane(win->hwndCanvas, rc);
+    if (floating) {
+        Rect bar = Mo::floatingDockRect(win, rc);
+        if (ChildPosWithinParent(win->hwndReBar) != bar || !win->liveResize) {
+            dh.SetWindowPos(win->hwndReBar, HWND_TOP, bar.x, bar.y, bar.dx, bar.dy, SWP_NOACTIVATE);
+        }
+    }
 
     dh.End();
+    Mo::syncDockFrame(win, floating);
 
     if (resizing) {
         // Finish every visible pane in the same frame, including the tree's
@@ -3875,28 +3902,6 @@ static void OpenAdvancedOptions() {
     LaunchFileIfExists(path);
 }
 
-static void ShowOptionsDialog(HWND hwnd) {
-    if (!HasPermission(Perm::SavePreferences)) {
-        return;
-    }
-
-    if (IDOK != Dialog_Settings(hwnd, gGlobalPrefs)) {
-        return;
-    }
-
-    if (!gGlobalPrefs->rememberOpenedFiles) {
-        gFileHistory.Clear(true);
-        DeleteThumbnailCacheDirectory();
-    }
-    UpdateDocumentColors();
-
-    // note: ideally we would also update state for useTabs changes but that's complicated since
-    // to do it right we would have to convert tabs to windows. When moving no tabs -> tabs,
-    // there's no problem. When moving tabs -> no tabs, a half solution would be to only
-    // call SetTabsInTitlebar() for windows that have only one tab, but that's somewhat inconsistent
-    SaveSettings();
-}
-
 // TODO: should use currently active window, but most of the time
 // there's only one window
 void MaybeRedrawHomePage() {
@@ -3905,8 +3910,59 @@ void MaybeRedrawHomePage() {
     }
 }
 
+static void SetMangaMode(WindowTab* tab, bool enabled) {
+    auto dm = tab->AsFixed();
+    if (!dm || !dm->IsComic() || dm->GetDisplayR2L() == enabled) return;
+    dm->SetDisplayR2L(enabled);
+    if (dm != tab->win->ctrl) {
+        // Defer layout until the tab owns the canvas and its rendering callbacks.
+        tab->canvasRc = {};
+        return;
+    }
+    auto state = dm->GetScrollState();
+    dm->Relayout(dm->GetZoomVirtual(), dm->GetRotation());
+    dm->SetScrollState(state);
+    Mo::layoutDock(tab->win);
+}
+
 static void ShowOptionsDialog(MainWindow* win) {
-    ShowOptionsDialog(win->hwndFrame);
+    if (!HasPermission(Perm::SavePreferences)) return;
+    auto oldMode = gGlobalPrefs->defaultDisplayModeEnum;
+    float oldZoom = gGlobalPrefs->defaultZoomFloat;
+    bool oldRtl = gGlobalPrefs->comicBookUI.cbxMangaMode;
+    bool oldPdfium = gGlobalPrefs->usePdfium;
+    bool oldToc = gGlobalPrefs->showToc;
+    if (IDOK != Dialog_Settings(win->hwndFrame) || !IsMainWindowValid(win)) return;
+
+    auto prefs = gGlobalPrefs;
+    if (!prefs->rememberOpenedFiles) {
+        gFileHistory.Clear(true);
+        DeleteThumbnailCacheDirectory();
+    }
+    if (oldPdfium != prefs->usePdfium) Mo::refreshPdfRenderer();
+    if (oldRtl != prefs->comicBookUI.cbxMangaMode) {
+        bool enabled = prefs->comicBookUI.cbxMangaMode;
+        // Also cover closed and lazily loaded comics with saved per-file settings.
+        for (FileState* fs : *prefs->fileStates) {
+            if (fs->filePath && IsEngineCbxSupportedFileType(GuessFileTypeFromName(fs->filePath))) {
+                fs->displayR2L = enabled;
+            }
+        }
+        for (auto w : gWindows) {
+            for (auto tab : w->Tabs()) SetMangaMode(tab, enabled);
+        }
+    }
+    if (win->AsFixed() && !win->InPresentation()) {
+        if (oldToc != prefs->showToc) SetSidebarVisibility(win, prefs->showToc, prefs->showFavorites);
+        if (oldMode != prefs->defaultDisplayModeEnum) SwitchToDisplayMode(win, prefs->defaultDisplayModeEnum);
+        if (oldZoom != prefs->defaultZoomFloat) {
+            win->ctrl->SetZoomVirtual(prefs->defaultZoomFloat, nullptr);
+            UpdateToolbarState(win);
+        }
+    }
+    RememberDefaultWindowPosition(win);
+    UpdateDocumentColors();
+    SaveSettings();
     MaybeRedrawHomePage();
 }
 
@@ -3932,17 +3988,6 @@ static void ToggleContinuousView(MainWindow* win) {
             break;
     }
     SwitchToDisplayMode(win, newMode);
-}
-
-static void ToggleMangaMode(MainWindow* win) {
-    DisplayModel* dm = win->AsFixed();
-    if (!dm) {
-        return;
-    }
-    dm->SetDisplayR2L(!dm->GetDisplayR2L());
-    ScrollState state = dm->GetScrollState();
-    dm->Relayout(dm->GetZoomVirtual(), dm->GetRotation());
-    dm->SetScrollState(state);
 }
 
 static Point GetSelectionCenter(MainWindow* win) {
@@ -5494,6 +5539,15 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (!gPluginMode && HasPermission(Perm::RegistryAccess | Perm::DiskAccess)) Mo::fileAssociations(win);
             break;
 
+        case CmdCaptureRegion:
+            Mo::captureRegion(win);
+            break;
+
+        case CmdSeamlessContinuous:
+        case CmdFloatingToolbar:
+            Mo::toggleReadingOption(win, cmdId);
+            break;
+
         case CmdCommandPalette:
             Mo::settings(win);
             break;
@@ -5627,7 +5681,7 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
 
         case CmdToggleMangaMode:
-            ToggleMangaMode(win);
+            if (dm) SetMangaMode(win->CurrentTab(), !dm->GetDisplayR2L());
             break;
 
         case CmdToggleToolbar:
@@ -5765,13 +5819,16 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             }
         } break;
 
-        // TODO: rename CmdScrollLeftOrPrevPage
-        case CmdScrollLeft: {
+        case CmdScrollLeft:
+        case CmdScrollRight: {
             if (!win->IsDocLoaded()) {
                 return 0;
             }
+            bool left = cmdId == CmdScrollLeft;
             if (dm && dm->NeedHScroll()) {
-                SendMessageW(win->hwndCanvas, WM_HSCROLL, SB_LINELEFT, 0);
+                SendMessageW(win->hwndCanvas, WM_HSCROLL, left ? SB_LINELEFT : SB_LINERIGHT, 0);
+            } else if (left == (dm && dm->IsComic() && dm->GetDisplayR2L())) {
+                win->ctrl->GoToNextPage();
             } else {
                 win->ctrl->GoToPrevPage();
             }
@@ -5779,17 +5836,6 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdScrollLeftPage: {
             SendMessageW(win->hwndCanvas, WM_HSCROLL, SB_PAGELEFT, 0);
-        } break;
-
-        case CmdScrollRight: {
-            if (!win->IsDocLoaded()) {
-                return 0;
-            }
-            if (dm && dm->NeedHScroll()) {
-                SendMessageW(win->hwndCanvas, WM_HSCROLL, SB_LINERIGHT, 0);
-            } else {
-                win->ctrl->GoToNextPage();
-            }
         } break;
 
         case CmdScrollRightPage: {

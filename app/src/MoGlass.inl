@@ -601,7 +601,7 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
     else if(GetDlgItem(h,IDC_GET_PASSWORD_EDIT))a->glyph=0xe72e;
     else if(GetDlgItem(h,IDC_DEFAULT_LAYOUT))a->glyph=0xe713;
     else if(GetDlgItem(h,IDC_DEFAULT_ZOOM))a->glyph=0xe71e;
-    else if(a->tool&&!a->about)a->glyph=0xe946;
+    else if(a->tool&&!a->about)a->glyph=GetPropW(h,L"Mo.PrintPreview")?0xe749:0xe946;
     float stretch=1.35f;int pad=px(17*s),top=px(61*s),dx=0;
     if(a->custom){
         int width=std::max(px(316*s),body.dx+pad*2);
@@ -684,9 +684,9 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
             if(combo){
                 ht=px(210*s);
                 // Centre the closed field on the corresponding 9-DLU label.
-                if(GetDlgItem(h,IDC_DEFAULT_LAYOUT)&&(GetDlgCtrlID(c)==IDC_DEFAULT_LAYOUT||GetDlgCtrlID(c)==IDC_DEFAULT_ZOOM)){
-                    int labelId=GetDlgCtrlID(c)==IDC_DEFAULT_LAYOUT?IDC_DEFAULT_LAYOUT_LABEL:IDC_DEFAULT_ZOOM_LABEL;
-                    auto rr=MapRectToWindow(WindowRect(GetDlgItem(h,labelId)),HWND_DESKTOP,h);
+                int id=GetDlgCtrlID(c);
+                if(GetDlgItem(h,IDC_DEFAULT_LAYOUT)&&(id==IDC_DEFAULT_LAYOUT||id==IDC_DEFAULT_ZOOM||id==IDC_PDF_RENDERER)){
+                    auto rr=MapRectToWindow(WindowRect(GetDlgItem(h,id-1)),HWND_DESKTOP,h);
                     if(rr.y>=top)cy=rr.y+(rr.dy-r.dy)/2;
                 }
             }
@@ -702,7 +702,8 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
                 SendMessageW(c,CB_SETEDITSEL,0,MAKELPARAM(-1,0));
             if(group&&(GetWindowLongW(c,GWL_STYLE)&WS_VISIBLE)){ShowWindow(c,SW_HIDE);SetPropW(c,L"Mo.Group",(HANDLE)1);continue;}
         }
-        if(!a->custom&&!a->annotations&&!toggle&&(!button||type>BS_DEFPUSHBUTTON)&&!(a->palette&&!lstrcmpiW(name,L"Static")))continue;
+        if(!a->custom&&!a->annotations&&!toggle&&(!button||type>BS_DEFPUSHBUTTON)&&
+           !(combo&&GetPropW(h,L"Mo.PrintPreview"))&&!(a->palette&&!lstrcmpiW(name,L"Static")))continue;
         if(!button&&!combo&&!slider&&lstrcmpiW(name,L"Static"))continue;
         auto b=new SmallControl;b->skin=a;b->button=button;b->toggle=toggle;b->combo=combo;b->group=group;
         b->slider=slider;

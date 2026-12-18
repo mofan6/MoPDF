@@ -20,6 +20,7 @@ static int menuIcon(int cmd,int group){
         case CmdCopyLinkTarget:return 0xe71b;
         case CmdCopyComment:return 0xe90a;
         case CmdCopyImage:return 0xe91b;
+        case CmdSeamlessContinuous:return 0xe9a6;
         case CmdFavoriteDel:return 0xe735;
         case CmdGoToPage:return 0xe8a5;
         case CmdGoToFirstPage:return 0xe892;
@@ -220,12 +221,30 @@ struct Flyout {
             }else height=std::min(height,below);
             height=std::max(height,px(115*s));
         }
+        int preferredY=ay;
+        if((mode==2||mode==penMenu)&&gGlobalPrefs->floatingToolbar){
+            auto main=FindMainWindowByHwnd(owner);
+            if(main&&IsWindowVisible(main->hwndReBar)){
+                auto bar=WindowRect(main->hwndReBar);
+                if(ay>=bar.y&&ay<=bar.y+bar.dy){
+                    auto canvas=WindowRect(main->hwndCanvas);
+                    int above=bar.y-work.top-2*margin,below=work.bottom-bar.y-bar.dy-2*margin;
+                    bool up=bar.y+bar.dy/2>=canvas.y+canvas.dy/2;
+                    if(height>(up?above:below))up=above>below;
+                    int room=up?above:below;
+                    if(room>=px(120*s)){
+                        height=std::min(height,room);
+                        preferredY=up?bar.y-margin-height:bar.y+bar.dy+margin;
+                    }
+                }
+            }
+        }
         view=height/s-60;
         if(field&&total>view){
             for(const auto& e:entries)if(e.checked)offset=std::clamp(e.y+e.height/2-view/2,0.f,total-view);
         }
         x=std::clamp(ax,(int)work.left+margin,(int)work.right-margin-width);
-        y=std::clamp(ay,(int)work.top+margin,(int)work.bottom-margin-height);
+        y=std::clamp(preferredY,(int)work.top+margin,(int)work.bottom-margin-height);
         SetWindowPos(h,HWND_TOP,x,y,width,height,SWP_NOACTIVATE);
         mountGlass(h,owner);
         ShowWindow(h,SW_SHOWNOACTIVATE);InvalidateRect(h,nullptr,FALSE);UpdateWindow(h);
@@ -312,7 +331,9 @@ struct Flyout {
             }else if(root){
                 box(g,16,mid-13,26,26,8,ink(on?colors().button:colors().active,on?255:210));
                 symbol(g,e.icon,29,mid,14,on?ink(0xffffff):violet());
-            }else if(e.checked||e.icon)symbol(g,e.checked?0xe73e:e.icon,26,mid,14,e.checked||on?violet():e.disabled?low(125):low());
+            }else if(mode==1&&!e.checked&&e.cmd==CmdFloatingToolbar)floatingGlyph(g,26,mid,on?violet():low());
+            else if(mode==1&&e.cmd==CmdCaptureRegion)captureGlyph(g,26,mid,on?violet():e.disabled?low(125):low(),6.5f);
+            else if(e.checked||e.icon)symbol(g,e.checked?0xe73e:e.icon,26,mid,14,e.checked||on?violet():e.disabled?low(125):low());
             else box(g,24,mid-2,4,4,2,on?violet():low(90));
             float tail=swatch||option?43.f:20.f;
             if(e.hasArrow)tail=42;
@@ -385,7 +406,7 @@ struct Flyout {
         if(root)monogram(g,16,12,25);
           else{
               int id=field?GetDlgCtrlID(field):0;
-              int glyph=stack.size()>1?0xe72b:annotationColor(id)?0xe790:
+              int glyph=stack.size()>1?0xe72b:field&&GetPropW(field,L"Mo.PrintField")?0xe749:annotationColor(id)?0xe790:
                         (id>=annAlign&&id<=annOpacity)||mode==5||mode==penMenu?0xe70f:id==IDC_DEFAULT_LAYOUT?0xe8a5:
                         mode==2||mode==3?0xe71e:mode==4?0xe737:0xe8a5;
               box(g,14,11,28,28,9,active());symbol(g,glyph,28,25,14,violet());
@@ -569,6 +590,8 @@ static void pickCombo(HWND combo){
         InsertMenuW(menu,3,MF_BYPOSITION|MF_STRING,n+1,ui("Custom &Zoom...","自定义缩放…","Custom zoom…"));
     }
     const wchar_t* title=GetDlgCtrlID(combo)==IDC_DEFAULT_LAYOUT?(ui("Default &Layout:","页面布局","Layout")):(ui("Zoom","缩放比例","Zoom"));
+    if(control==IDC_PDF_RENDERER)title=ui("PDF renderer","PDF 渲染引擎");
+    if(auto printField=GetPropW(combo,L"Mo.PrintField"))title=(const wchar_t*)printField;
     if(control==annFilter)title=ui("Annotations","筛选标注","Filter annotations");
     std::wstring label;
     if(property){

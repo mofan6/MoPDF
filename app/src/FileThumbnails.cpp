@@ -14,6 +14,7 @@
 #include "FileHistory.h"
 
 #include "AppTools.h"
+#include "AppSettings.h"
 #include "FileThumbnails.h"
 
 #include "utils/Log.h"
@@ -46,8 +47,13 @@ char* GetThumbnailPathTemp(const char* filePath) {
 }
 
 TempStr GetThumbnailCacheDirTemp() {
-    TempStr thumbsDir = GetPathInAppDataDirTemp("MoPDF-cache");
-    return thumbsDir;
+    // A portable history must never purge the normal profile's thumbnails.
+    if (UsesPortableSettingsFile()) {
+        TempStr path = GetSettingsPathTemp();
+        u32 key = MurmurHash2(path, str::Len(path));
+        return GetPathInAppDataDirTemp(str::FormatTemp("MoPDF-cache-%08x", key));
+    }
+    return GetPathInAppDataDirTemp("MoPDF-cache");
 }
 
 void DeleteThumbnailCacheDirectory() {

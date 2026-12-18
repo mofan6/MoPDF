@@ -165,7 +165,7 @@ struct GlassHost {
             Rect r=WindowRect(h);
             auto bg=depthOf(parent);
             if(bg&&!bg->inputOnly&&bg->anchor==h){
-                sheet.glass(g,w,height,(float)radius,&bg->soft,r.x-bg->bounds.x,r.y-bg->bounds.y);
+                sheet.glass(g,w,height,(float)radius,bg->backdrop(),r.x-bg->bounds.x,r.y-bg->bounds.y);
                 return;
             }
             if(!pending&&!opening&&parent&&(fallback.dc||fallback.snapshot(parent))){
@@ -333,14 +333,14 @@ struct GlassHost {
             reverse?exitProc:entranceProc,obj,bounds.x-x,bounds.y-y,bounds.dx+2*x,bounds.dy+2*y,
             WS_EX_TRANSPARENT|(gpu?WS_EX_NOREDIRECTIONBITMAP:WS_EX_LAYERED));
     }
-    bool openLayer(){
+    bool openLayer(bool gpu){
         if(child)return false;
         auto content=retainedFrame(h);
         if(!content){
             if(!last.snapshot(h))return false;
             content=&last;
         }
-        if(!warmed()||!compositor.init())return false;
+        if(!gpu)return false;
         layer=makeLayer(h,false,nullptr);
         return layer&&compose(scene,layer,*content,false);
     }
@@ -361,7 +361,7 @@ struct GlassHost {
             }
             if(content){
                 removeExit(parent);
-                bool gpu=warmed()&&compositor.init();
+                bool gpu=warmed();
                 auto out=new Departure;out->owner=parent;out->parentRect=WindowRect(parent);
                 out->duration=closeTime();
                 HWND ghost=makeLayer(parent,true,out,gpu);
@@ -398,10 +398,11 @@ struct GlassHost {
         bounds=WindowRect(h);opening=true;pending=false;
         UpdateWindow(h);
         if(parent&&radius>=14)removeExit(parent);
+        bool gpu=!child&&warmed();
         if(!child&&!framed&&radius>=14&&!(compact&&GetPropW(parent,L"Mo.Glass")))
-            startDepth(h,parent,compact,warmed()&&compositor.init());
+            startDepth(h,parent,compact,gpu);
         else if(framed&&!compact)startDepth(h,parent,false,false,true);
-        if(!openLayer()){
+        if(!openLayer(gpu)){
             scene.detach();if(layer)DestroyWindow(layer);layer=nullptr;
             plate.Reset();inkLayer.Reset();
             if(!framed&&!child&&(frame.dc||last.dc))layer=makeLayer(h,false,nullptr,false);
@@ -432,7 +433,7 @@ struct GlassHost {
 static std::vector<GlassHost*> hosts;
 static GlassHost* hostFor(HWND h){return (GlassHost*)GetPropW(h,L"Mo.Glass");}
 static Surface* retainedFrame(HWND h){
-    if(auto d=depthOf(h))if(!d->exiting&&d->soft.dc&&d->valid())return &d->soft;
+    if(auto d=depthOf(h))if(!d->exiting&&!d->inputOnly&&d->valid())return d->backdrop();
     auto a=hostFor(h);
     if(!a||!a->frame.dc||a->framed||a->child||GetWindow(h,GW_CHILD))return nullptr;
     auto r=ClientRect(h);

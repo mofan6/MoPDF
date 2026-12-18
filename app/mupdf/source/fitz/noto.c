@@ -162,6 +162,19 @@ static font_entry inbuilt_fonts[] =
 #undef FONT_DATA
 #undef FONT_SIZE
 
+/* All aliases of an embedded font must expose the same immutable bytes. */
+static const unsigned char *
+font_bytes(const font_entry *e, int *size)
+{
+	*size = INBUILT_SIZE(e);
+#ifdef MOPDF_PACKED_FONTS
+	extern const unsigned char *mopdf_font_bytes(const unsigned char *, int *);
+	if (e->data)
+		return mopdf_font_bytes(e->data, size);
+#endif
+	return e->data;
+}
+
 static const unsigned char *
 search_by_script_lang_strict(int *size, int *subfont, int script, int language)
 {
@@ -177,10 +190,9 @@ search_by_script_lang_strict(int *size, int *subfont, int script, int language)
 			continue;
 		if (e->lang != language)
 			continue;
-		*size = INBUILT_SIZE(e);
 		if (subfont)
 			*subfont = e->subfont;
-		return e->data;
+		return font_bytes(e, size);
 	}
 
 	return *size = 0, NULL;
@@ -210,8 +222,7 @@ search_by_family(int *size, const char *family, int attr)
 			continue;
 		if (!fz_strcasecmp(e->family, family))
 		{
-			*size = INBUILT_SIZE(e);
-			return e->data;
+			return font_bytes(e, size);
 		}
 	}
 

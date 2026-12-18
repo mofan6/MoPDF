@@ -2,7 +2,11 @@
    License: GPLv3 */
 
 #include "utils/BaseUtil.h"
+#include <algorithm>
 #include <memory>
+#include <string>
+#include <vector>
+#include "utils/Dpi.h"
 #include "utils/ScopedWin.h"
 #include "utils/FileUtil.h"
 #include "utils/UITask.h"
@@ -16,6 +20,7 @@
 #include "EngineBase.h"
 #include "EngineAll.h"
 #include "GlobalPrefs.h"
+#include "AppSettings.h"
 #include "ChmModel.h"
 #include "DisplayModel.h"
 #include "TextSelection.h"
@@ -32,37 +37,45 @@
 #include "Translations.h"
 
 #include "utils/Log.h"
+#include "MoSurface.h"
+#include "MoDraw.inl"
 
 struct PrintData {
     Printer* printer = nullptr;
     EngineBase* engine = nullptr;
     Vec<PRINTPAGERANGE> ranges; // empty when printing a selection
-    Vec<SelectionOnPage> sel;   // empty when printing a page range
+    Vec<SelectionOnPage> sel;   // immutable while preview workers read it
+    bool printSelection = false;
     Print_Advanced_Data advData;
     int rotation = 0;
     ProgressUpdateCb progressCb;
     RenderCancellation* cancellation = nullptr;
-    bool failedEngineClone = false;
+    bool background = false;
 
-    PrintData(EngineBase* engine, Printer* printer, Vec<PRINTPAGERANGE>& ranges, Print_Advanced_Data& advData,
-              int rotation = 0, Vec<SelectionOnPage>* sel = nullptr) {
-        this->printer = printer;
-        this->advData = advData;
-        this->rotation = rotation;
-        this->engine = engine->Clone();
-        if (!this->engine) {
-            logf("PrintData: engine->Clone() failed for '%s'\n", engine->FilePath());
-            this->failedEngineClone = true;
-            engine->AddRef();
-            this->engine = engine;
-        }
+    // A synchronous command-line job already owns a freshly opened document.
+    PrintData(EngineBase* source, Printer* device) : printer(device), engine(source) { source->AddRef(); }
 
-        if (!sel) {
-            this->ranges = ranges;
+    PrintData(EngineBase* source, int rotation, const Vec<SelectionOnPage>* selection) : rotation(rotation) {
+        // A path-based clone cannot see pending edits. In this case retain
+        // the in-memory document for both the preview and the confirmed job.
+        bool edited = IsOfKind(source, kindEngineMupdf) && EngineMupdfHasUnsavedAnnotations(source);
+        if (!edited) engine = source->Clone();
+        if (engine) {
+            engine->hideAnnotations = source->hideAnnotations;
+            background = true;
         } else {
-            this->sel = *sel;
+            source->AddRef();
+            engine = source;
+        }
+        if (selection && sel.Append(*selection)) {
+            auto before = [](const SelectionOnPage& a, const SelectionOnPage& b) { return a.pageNo < b.pageNo; };
+            if (!std::is_sorted(sel.begin(), sel.end(), before))
+                sel.SortTyped([](const SelectionOnPage* a, const SelectionOnPage* b) { return a->pageNo - b->pageNo; });
         }
     }
+
+    PrintData(const PrintData&) = delete;
+    PrintData& operator=(const PrintData&) = delete;
 
     ~PrintData() {
         delete printer;
@@ -84,6 +97,25 @@ Printer::~Printer() {
     free((void*)bins);
 }
 
+// Driver data may have a private tail. Validate both lengths before retaining
+// a mode or copying it back into the system dialog's global-memory handle.
+static bool ValidPrinterMode(const DEVMODEW* mode, size_t bytes) {
+    constexpr size_t required = offsetof(DEVMODEW, dmFormName);
+    return mode && bytes >= required && mode->dmSize >= required &&
+           (size_t)mode->dmSize + mode->dmDriverExtra <= bytes;
+}
+
+static bool ReadPrinterMode(Printer& printer, HANDLE device, WCHAR* name) {
+    LONG bytes = DocumentPropertiesW(nullptr, device, name, nullptr, nullptr, 0);
+    if (bytes < (LONG)sizeof(DEVMODEW)) return false;
+    ScopedMem<DEVMODEW> mode((DEVMODEW*)Allocator::AllocZero(nullptr, bytes));
+    DWORD flags = DM_OUT_BUFFER | (printer.devMode ? DM_IN_BUFFER : 0);
+    if (!mode || DocumentPropertiesW(nullptr, device, name, mode.Get(), printer.devMode, flags) != IDOK ||
+        !ValidPrinterMode(mode.Get(), bytes)) return false;
+    printer.SetDevMode(mode.StealData());
+    return true;
+}
+
 // get all the important info about a printer
 Printer* NewPrinter(const char* printerName) {
     if (str::IsEmpty(printerName)) return nullptr;
@@ -92,15 +124,9 @@ Printer* NewPrinter(const char* printerName) {
     if (!OpenPrinterW(name, &hPrinter, nullptr)) return nullptr;
     defer { ClosePrinter(hPrinter); };
 
-    // DocumentProperties can return a negative error code. Compare signed
-    // values before allocating space for the driver-specific data.
-    LONG bytes = DocumentPropertiesW(nullptr, hPrinter, name, nullptr, nullptr, 0);
-    if (bytes < (LONG)sizeof(DEVMODEW)) return nullptr;
     auto printer = std::make_unique<Printer>();
     printer->name = str::Dup(printerName);
-    printer->devMode = (DEVMODEW*)Allocator::AllocZero(nullptr, bytes);
-    if (!printer->devMode ||
-        DocumentPropertiesW(nullptr, hPrinter, name, printer->devMode, nullptr, DM_OUT_BUFFER) != IDOK) return nullptr;
+    if (!ReadPrinterMode(*printer, hPrinter, name)) return nullptr;
 
     auto query = [&](WORD cap, void* data = nullptr) {
         return DeviceCapabilitiesW(name, nullptr, cap, (WCHAR*)data, nullptr);
@@ -156,15 +182,209 @@ static void MessageBoxWarningCond(bool show, const char* msg, const char* title)
     MessageBoxWarning(nullptr, msg, title);
 }
 
-static RectF BoundSelectionOnPage(const Vec<SelectionOnPage>& sel, int pageNo) {
-    RectF bounds;
-    for (size_t i = 0; i < sel.size(); i++) {
-        if (sel.at(i).pageNo == pageNo) {
-            bounds = bounds.Union(sel.at(i).rect);
+// The preview and the spooler must agree on the order even for reverse ranges,
+// selected fragments and odd/even filtering. Store runs, not a copy of every page.
+struct PrintOrder {
+    struct Run { int first, step, count; };
+    std::vector<Run> runs;
+    int count = 0;
+
+    explicit PrintOrder(const PrintData& pd) {
+        if (pd.printSelection) {
+            for (const auto& part : pd.sel) {
+                if (part.rect.IsEmpty()) continue;
+                int n = part.pageNo;
+                if (!runs.empty() && runs.back().first == n) continue;
+                runs.push_back({n, 1, 1});
+                ++count;
+            }
+            return;
+        }
+        for (const auto& r : pd.ranges) {
+            int first = r.nFromPage, last = r.nToPage;
+            int dir = first <= last ? 1 : -1;
+            int length = abs(first - last) + 1;
+            if (pd.advData.range != PrintRangeAdv::All) {
+                if ((first % 2 == 0) != (pd.advData.range == PrintRangeAdv::Even)) {
+                    first += dir;
+                    --length;
+                }
+                length = length / 2 + length % 2;
+                dir *= 2;
+            }
+            if (!length) continue;
+            if (length > INT_MAX - count) { runs.clear(); count = 0; return; }
+            runs.push_back({first, dir, length});
+            count += length;
         }
     }
-    return bounds;
+
+    int page(int index) const {
+        if (runs.size() == (size_t)count && (unsigned)index < (unsigned)count) return runs[index].first;
+        for (const auto& run : runs) {
+            if (index < run.count) return run.first + index * run.step;
+            index -= run.count;
+        }
+        return 0;
+    }
+};
+
+struct PrintSheet {
+    // Offline preview uses A4 at 254 dpi. A real job always queries the driver.
+    Size paper{2100, 2970};
+    Rect printable{0, 0, 2100, 2970};
+    int dpiX = 254, dpiY = 254;
+    bool portrait = true;
+    int dpi() const { return std::min(dpiX, dpiY); }
+
+    bool read(HDC dc, const DEVMODEW* mode) {
+        if (!dc) return false;
+        Size size(GetDeviceCaps(dc, PHYSICALWIDTH), GetDeviceCaps(dc, PHYSICALHEIGHT));
+        Rect area(GetDeviceCaps(dc, PHYSICALOFFSETX), GetDeviceCaps(dc, PHYSICALOFFSETY),
+                  GetDeviceCaps(dc, HORZRES), GetDeviceCaps(dc, VERTRES));
+        int x = GetDeviceCaps(dc, LOGPIXELSX), y = GetDeviceCaps(dc, LOGPIXELSY);
+        if (size.dx <= 0 || size.dy <= 0 || area.IsEmpty() || x <= 0 || y <= 0) return false;
+        dpiX = x;
+        dpiY = y;
+        // Work in square units even on printers with different X and Y dpi.
+        // Restore device pixels only when copying to the physical printer DC.
+        paper = Size(MulDiv(size.dx, dpi(), x), MulDiv(size.dy, dpi(), y));
+        printable = Rect(MulDiv(area.x, dpi(), x), MulDiv(area.y, dpi(), y),
+                         MulDiv(area.dx, dpi(), x), MulDiv(area.dy, dpi(), y));
+        portrait = mode && (mode->dmFields & DM_ORIENTATION) ? mode->dmOrientation == DMORIENT_PORTRAIT
+                                                              : size.dx / (float)x < size.dy / (float)y;
+        return true;
+    }
+};
+
+// A fresh output buffer is required when the driver changed or needs more
+// private bytes than the DEVMODE returned by a previous dialog.
+static bool ValidatePrinterMode(Printer& printer) {
+    auto name = ToWStrTemp(printer.name);
+    HANDLE device = nullptr;
+    if (!OpenPrinterW(name, &device, nullptr)) return false;
+    defer { ClosePrinter(device); };
+    return ReadPrinterMode(printer, device, name);
 }
+
+// Compute placement in printer pixels. A preview uses exactly the same placement,
+// but draws to a downsampled paper bitmap instead of a printer DC.
+struct PrintedPage {
+    int number;
+    PrintSheet sheet;
+    Print_Advanced_Data options;
+    int rotation;
+    const SelectionOnPage *first = nullptr, *last = nullptr;
+    float percent = 0;
+
+    PrintedPage(const PrintData& pd, const PrintSheet& sheet, int pageNo)
+        : number(pageNo), sheet(sheet), options(pd.advData), rotation(pd.rotation) {
+        if (pd.printSelection) {
+            first = std::lower_bound(pd.sel.begin(), pd.sel.end(), number,
+                                     [](const SelectionOnPage& part, int n) { return part.pageNo < n; });
+            last = first;
+            while (last != pd.sel.end() && last->pageNo == number) ++last;
+        }
+    }
+
+    bool draw(EngineBase& engine, HDC dc, RenderCancellation* cancel, float previewScale = 0) {
+        const auto& paper = sheet.paper;
+        const auto& area = sheet.printable;
+        float dpi = sheet.dpi() / engine.GetFileDPI();
+        float zoom = dpi;
+        auto blit = [&](Point offset, RectF* region) {
+            if (!(zoom > 0 && zoom < FLT_MAX)) return false;
+            percent = 100 * zoom / dpi;
+            float scale = 1;
+            if (previewScale > 0) {
+                scale = previewScale;
+                offset.x = (int)roundf((area.x + offset.x) * scale);
+                offset.y = (int)roundf((area.y + offset.y) * scale);
+            }
+            for (int shrink = 1; shrink < 32; shrink *= 2) {
+                if (cancel && cancel->IsAborted()) break;
+                RenderPageArgs args(number, zoom * scale / shrink, rotation, region, RenderTarget::Print, cancel);
+                std::unique_ptr<RenderedBitmap> bmp(engine.RenderPage(args));
+                if (!bmp || !bmp->IsValid()) continue;
+                auto size = bmp->GetSize();
+                Rect target(offset.x, offset.y, size.dx * shrink, size.dy * shrink);
+                if (!previewScale && sheet.dpiX != sheet.dpiY) {
+                    target.x = MulDiv(target.x, sheet.dpiX, sheet.dpi());
+                    target.y = MulDiv(target.y, sheet.dpiY, sheet.dpi());
+                    target.dx = MulDiv(target.dx, sheet.dpiX, sheet.dpi());
+                    target.dy = MulDiv(target.dy, sheet.dpiY, sheet.dpi());
+                }
+                if (bmp->Blit(dc, target)) return true;
+            }
+            return false;
+        };
+        if (first) {
+            RectF selected;
+            for (auto part = first; part != last; ++part)
+                if (!part->rect.IsEmpty()) selected = selected.Union(part->rect);
+            if (selected.IsEmpty()) return false;
+            RectF bounds = engine.Transform(selected, number, 1, rotation);
+            if (bounds.IsEmpty()) return false;
+            if (options.scale != PrintScaleAdv::None) {
+                zoom = std::min(area.dx / bounds.dx, area.dy / bounds.dy);
+                if (options.scale == PrintScaleAdv::Shrink) zoom = std::min(zoom, dpi);
+            }
+            for (auto part = first; part != last; ++part) {
+                RectF region = part->rect;
+                if (region.IsEmpty()) continue;
+                RectF pos = engine.Transform(region, number, 1, rotation);
+                Point offset((int)((pos.x - bounds.x) * zoom), (int)((pos.y - bounds.y) * zoom));
+                if (options.scale != PrintScaleAdv::None) {
+                    offset.x += (int)(area.dx - bounds.dx * zoom) / 2;
+                    offset.y += (int)(area.dy - bounds.dy * zoom) / 2;
+                }
+                if (!blit(offset, &region)) return false;
+            }
+            return true;
+        }
+        auto media = engine.PageMediabox(number);
+        SizeF size = media.Size();
+        if (media.IsEmpty()) return false;
+        rotation = 0;
+        if (options.autoRotate && size.dx > size.dy) {
+            rotation = 270;
+            std::swap(size.dx, size.dy);
+        }
+        if (options.rotation == PrintRotationAdv::Landscape ||
+            (options.rotation == PrintRotationAdv::Auto && !sheet.portrait)) {
+            rotation = (rotation + 90) % 360;
+            std::swap(size.dx, size.dy);
+        }
+        // For forms and labels at actual size the origin is the physical
+        // top-left corner. GDI's origin is the first printable pixel.
+        Point offset(-area.x, -area.y);
+        if (options.scale != PrintScaleAdv::None) {
+            RectF content = engine.PageContentBox(number, RenderTarget::Print);
+            if (content.IsEmpty()) content = media;
+            auto box = engine.Transform(content, number, 1, rotation);
+            zoom = std::min(std::min(area.dx / box.dx, area.dy / box.dy),
+                            std::min(paper.dx / size.dx, paper.dy / size.dy));
+            if (options.scale == PrintScaleAdv::Shrink) zoom = std::min(zoom, dpi);
+            offset.x += (int)(paper.dx - size.dx * zoom) / 2;
+            offset.y += (int)(paper.dy - size.dy * zoom) / 2;
+            // Keep page content inside hardware margins even if asymmetric.
+            auto adjust = [zoom](int pos, int limit, float start, float extent) {
+                float lo = pos + start * zoom, hi = lo + extent * zoom;
+                return lo < 0 ? pos + (int)-lo : hi > limit ? pos - (int)(hi - limit) : pos;
+            };
+            offset.x = adjust(offset.x, area.dx, box.x, box.dx);
+            offset.y = adjust(offset.y, area.dy, box.y, box.dy);
+        }
+        // A poster printed at actual size can be many orders of magnitude
+        // larger than the sheet. Render only the part visible on paper.
+        if (options.scale == PrintScaleAdv::None && (size.dx * zoom > paper.dx || size.dy * zoom > paper.dy)) {
+            RectF visible(0, 0, (float)paper.dx, (float)paper.dy);
+            auto clipped = engine.Transform(visible, number, zoom, rotation, true).Intersect(media);
+            return !clipped.IsEmpty() && blit(offset, &clipped);
+        }
+        return blit(offset, nullptr);
+    }
+};
 
 static bool PrintToDevice(const PrintData& pd) {
     ReportIf(!pd.engine);
@@ -184,11 +404,6 @@ static bool PrintToDevice(const PrintData& pd) {
 
     EngineBase& engine = *pd.engine;
 
-    pd.engine->AddRef();
-    defer {
-        pd.engine->Release();
-    };
-
     DOCINFOW di{};
     di.cbSize = sizeof(DOCINFO);
     if (gPluginMode) {
@@ -205,47 +420,12 @@ static bool PrintToDevice(const PrintData& pd) {
         di.lpszOutput = ToWStrTemp(pd.printer->output);
     }
 
-    int current = 1, total = 0;
-    if (pd.sel.size() == 0) {
-        for (size_t i = 0; i < pd.ranges.size(); i++) {
-            if (pd.ranges.at(i).nToPage < pd.ranges.at(i).nFromPage) {
-                total += pd.ranges.at(i).nFromPage - pd.ranges.at(i).nToPage + 1;
-            } else {
-                total += pd.ranges.at(i).nToPage - pd.ranges.at(i).nFromPage + 1;
-            }
-        }
-    } else {
-        for (int pageNo = 1; pageNo <= engine.PageCount(); pageNo++) {
-            if (!BoundSelectionOnPage(pd.sel, pageNo).IsEmpty()) {
-                total++;
-            }
-        }
-    }
-    ReportIf(total <= 0);
-    if (0 == total) {
-        logf("PrintToDevice: total == 0\n");
-        return false;
-    }
-
-    UpdateProgress(progressCb, current, total);
-
+    PrintOrder order(pd);
+    if (!order.count) return false;
+    UpdateProgress(progressCb, 1, order.count);
+    ValidatePrinterMode(*pd.printer);
     auto devMode = pd.printer->devMode;
-    // http://blogs.msdn.com/b/oldnewthing/archive/2012/11/09/10367057.aspx
-    WCHAR* printerName = ToWStrTemp(pd.printer->name);
-
-    {
-        // validate printer settings as per
-        // https://docs.microsoft.com/en-us/windows/win32/printdocs/documentproperties
-        // TODO: maybe do this in NewPrinter?
-        DWORD mode = DM_IN_BUFFER | DM_OUT_BUFFER;
-        HANDLE hPrinter = nullptr;
-        BOOL ok = OpenPrinterW(printerName, &hPrinter, nullptr);
-        if (ok && hPrinter) {
-            DocumentPropertiesW(nullptr, hPrinter, printerName, devMode, devMode, mode);
-            ClosePrinter(hPrinter);
-        }
-    }
-
+    auto printerName = ToWStrTemp(pd.printer->name);
     AutoDeleteDC hdc{CreateDCW(nullptr, printerName, nullptr, devMode)};
     if (!hdc) {
         logf("PrintToDevice: CreateDCW('%s') failed\n", pd.printer->name);
@@ -263,196 +443,22 @@ static bool PrintToDevice(const PrintData& pd) {
     // Positive x is to the right; positive y is down.
     SetMapMode(hdc, MM_TEXT);
 
-    const Size paperSize(GetDeviceCaps(hdc, PHYSICALWIDTH), GetDeviceCaps(hdc, PHYSICALHEIGHT));
-    const Rect printable(GetDeviceCaps(hdc, PHYSICALOFFSETX), GetDeviceCaps(hdc, PHYSICALOFFSETY),
-                         GetDeviceCaps(hdc, HORZRES), GetDeviceCaps(hdc, VERTRES));
-    float fileDPI = engine.GetFileDPI();
-    float px = (float)GetDeviceCaps(hdc, LOGPIXELSX);
-    float py = (float)GetDeviceCaps(hdc, LOGPIXELSY);
-    float dpiFactor = std::min(px / fileDPI, py / fileDPI);
-    bool bPrintPortrait = paperSize.dx < paperSize.dy;
-    if (devMode && (devMode->dmFields & DM_ORIENTATION)) {
-        bPrintPortrait = DMORIENT_PORTRAIT == devMode->dmOrientation;
-    }
-    if (pd.advData.rotation == PrintRotationAdv::Portrait) {
-        bPrintPortrait = true;
-    } else if (pd.advData.rotation == PrintRotationAdv::Landscape) {
-        bPrintPortrait = false;
-    }
-
-    if (pd.sel.size() > 0) {
-        for (int pageNo = 1; pageNo <= engine.PageCount(); pageNo++) {
-            RectF bounds = BoundSelectionOnPage(pd.sel, pageNo);
-            if (bounds.IsEmpty()) {
-                continue;
-            }
-
-            UpdateProgress(progressCb, current, total);
-
-            StartPage(hdc);
-
-            SizeF bSize = bounds.Size();
-            float zoom = std::min((float)printable.dx / bSize.dx, (float)printable.dy / bSize.dy);
-            // use the correct zoom values, if the page fits otherwise
-            // and the user didn't ask for anything else (default setting)
-            if (PrintScaleAdv::Shrink == pd.advData.scale) {
-                zoom = std::min(dpiFactor, zoom);
-            } else if (PrintScaleAdv::None == pd.advData.scale) {
-                zoom = dpiFactor;
-            }
-
-            for (size_t i = 0; i < pd.sel.size(); i++) {
-                if (pd.sel.at(i).pageNo != pageNo) {
-                    continue;
-                }
-
-                RectF* clipRegion = &pd.sel.at(i).rect;
-                Point offset((int)((clipRegion->x - bounds.x) * zoom), (int)((clipRegion->y - bounds.y) * zoom));
-                if (pd.advData.scale != PrintScaleAdv::None) {
-                    // center the selection on the physical paper
-                    offset.x += (int)(printable.dx - bSize.dx * zoom) / 2;
-                    offset.y += (int)(printable.dy - bSize.dy * zoom) / 2;
-                }
-
-                bool ok = false;
-                short shrink = 1;
-                do {
-                    RenderPageArgs args(pd.sel.at(i).pageNo, zoom / shrink, pd.rotation, clipRegion,
-                                        RenderTarget::Print, pd.cancellation);
-                    RenderedBitmap* bmp = engine.RenderPage(args);
-                    if (bmp && bmp->IsValid()) {
-                        Size size = bmp->GetSize();
-                        Rect rc(offset.x, offset.y, size.dx * shrink, size.dy * shrink);
-                        ok = bmp->Blit(hdc, rc);
-                    }
-                    delete bmp;
-                    shrink *= 2;
-                } while (!ok && shrink < 32 && !WasCanceled(progressCb));
-            }
-            // TODO: abort if !ok?
-
-            res = EndPage(hdc);
-            bool wasCanceled = WasCanceled(progressCb);
-            if (res <= 0 || wasCanceled) {
-                logf("PrintToDevice: EndPage() failed with %d or wasCanceled: %d\n", res, (int)wasCanceled);
-                AbortDoc(hdc);
-                return false;
-            }
-            current++;
-        }
-
-        res = EndDoc(hdc);
-        if (res <= 0) {
-            logf("PrintToDevice: EndDoc() failed with %d\n", res);
-            return false;
-        }
-        return true;
-    }
-
-    // print all the pages the user requested
-    for (size_t i = 0; i < pd.ranges.size(); i++) {
-        int dir = pd.ranges.at(i).nFromPage > pd.ranges.at(i).nToPage ? -1 : 1;
-        for (DWORD pageNo = pd.ranges.at(i).nFromPage; pageNo != pd.ranges.at(i).nToPage + dir; pageNo += dir) {
-            if ((PrintRangeAdv::Even == pd.advData.range && pageNo % 2 != 0) ||
-                (PrintRangeAdv::Odd == pd.advData.range && pageNo % 2 == 0)) {
-                continue;
-            }
-            UpdateProgress(progressCb, current, total);
-
-            res = StartPage(hdc);
-            if (res <= 0) {
-                logf("PrintToDevice: StartPage() failed with %d\n", res);
-                continue;
-            }
-
-            SizeF pSize = engine.PageMediabox(pageNo).Size();
-            int rotation = 0;
-            // Turn the document by 90 deg if it isn't in portrait mode & if autoRotation is not disabled
-            if (pd.advData.autoRotate && pSize.dx > pSize.dy) {
-                rotation += 90;
-                std::swap(pSize.dx, pSize.dy);
-            }
-            // make sure not to print upside-down
-            rotation = (rotation % 180) == 0 ? 0 : 270;
-            // finally turn the page by (another) 90 deg in landscape mode
-            if (!bPrintPortrait) {
-                rotation = (rotation + 90) % 360;
-                std::swap(pSize.dx, pSize.dy);
-            }
-
-            // dpiFactor means no physical zoom
-            float zoom = dpiFactor;
-            // offset of the top-left corner of the page from the printable area
-            // (negative values move the page into the left/top margins, etc.);
-            // offset adjustments are needed because the GDI coordinate system
-            // starts at the corner of the printable area and we rather want to
-            // center the page on the physical paper (except for PrintScaleNone
-            // where the page starts at the very top left of the physical paper so
-            // that printing forms/labels of varying size remains reliably possible)
-            Point offset(-printable.x, -printable.y);
-
-            if (pd.advData.scale != PrintScaleAdv::None) {
-                // make sure to fit all content into the printable area when scaling
-                // and the whole document page on the physical paper
-                RectF rect = engine.PageContentBox(pageNo, RenderTarget::Print);
-                RectF cbox = engine.Transform(rect, pageNo, 1.0, rotation);
-                zoom = std::min((float)printable.dx / cbox.dx,
-                                std::min((float)printable.dy / cbox.dy,
-                                         std::min((float)paperSize.dx / pSize.dx, (float)paperSize.dy / pSize.dy)));
-                // use the correct zoom values, if the page fits otherwise
-                // and the user didn't ask for anything else (default setting)
-                if (PrintScaleAdv::Shrink == pd.advData.scale && dpiFactor < zoom) {
-                    zoom = dpiFactor;
-                }
-                // center the page on the physical paper
-                offset.x += (int)(paperSize.dx - pSize.dx * zoom) / 2;
-                offset.y += (int)(paperSize.dy - pSize.dy * zoom) / 2;
-                // make sure that no content lies in the non-printable paper margins
-                RectF onPaper(printable.x + offset.x + cbox.x * zoom, printable.y + offset.y + cbox.y * zoom,
-                              cbox.dx * zoom, cbox.dy * zoom);
-                if (onPaper.x < printable.x) {
-                    offset.x += (int)(printable.x - onPaper.x);
-                } else if (onPaper.BR().x > printable.BR().x) {
-                    offset.x -= (int)(onPaper.BR().x - printable.BR().x);
-                }
-                if (onPaper.y < printable.y) {
-                    offset.y += (int)(printable.y - onPaper.y);
-                } else if (onPaper.BR().y > printable.BR().y) {
-                    offset.y -= (int)(onPaper.BR().y - printable.BR().y);
-                }
-            }
-
-            bool ok = false;
-            short shrink = 1;
-            do {
-                RenderPageArgs args(pageNo, zoom / shrink, rotation, nullptr, RenderTarget::Print, pd.cancellation);
-                RenderedBitmap* bmp = engine.RenderPage(args);
-                if (bmp && bmp->IsValid()) {
-                    auto size = bmp->GetSize();
-                    Rect rc(offset.x, offset.y, size.dx * shrink, size.dy * shrink);
-                    ok = bmp->Blit(hdc, rc);
-                }
-                delete bmp;
-                shrink *= 2;
-            } while (!ok && shrink < 32 && !WasCanceled(progressCb));
-            // TODO: abort if !ok?
-
-            res = EndPage(hdc);
-            bool wasCanceled = WasCanceled(progressCb);
-            if (res <= 0 || wasCanceled) {
-                logf("PrintToDevice: EndPage() failed with %d or wasCanceled: %d\n", res, (int)wasCanceled);
-                AbortDoc(hdc);
-                return false;
-            }
-            current++;
-        }
-    }
-
-    res = EndDoc(hdc);
-    if (res <= 0) {
-        logf("PrintToDevice: EndDoc() failed with %d\n", res);
+    PrintSheet sheet;
+    if (!sheet.read(hdc, devMode)) {
+        AbortDoc(hdc);
         return false;
     }
+    for (int i = 0; i < order.count; ++i) {
+        UpdateProgress(progressCb, i + 1, order.count);
+        PrintedPage page(pd, sheet, order.page(i));
+        if (WasCanceled(progressCb) || StartPage(hdc) <= 0 || !page.draw(engine, hdc, pd.cancellation) ||
+            WasCanceled(progressCb) || EndPage(hdc) <= 0) {
+            logf("PrintToDevice: failed or canceled at page %d\n", page.number);
+            AbortDoc(hdc);
+            return false;
+        }
+    }
+    if (EndDoc(hdc) <= 0) return false;
     logf("PrintToDevice: finished ok\n");
     return true;
 }
@@ -479,10 +485,9 @@ class PrintThreadData {
     // called when printing has been canceled
     void RemovePrintNotification() {
         cancellation.Abort();
-        if (this->wnd && IsMainWindowValid(win)) {
-            RemoveNotification(this->wnd);
-        }
+        auto notification = this->wnd;
         this->wnd = nullptr;
+        if (notification) RemoveNotification(notification);
     }
 
     PrintThreadData(MainWindow* win, PrintData* data) {
@@ -595,47 +600,9 @@ static HGLOBAL GlobalMemDup(const void* data, size_t len) {
     return hGlobal;
 }
 
-/* Show Print Dialog box to allow user to select the printer
-and the pages to print.
+#include "MoPrintPreview.inl"
 
-For reference: In order to print with Adobe Reader instead: ViewWithAcrobat(win, L"/P");
-
-Note: The following only applies for printing as image
-
-Creates a new dummy page for each page with a large zoom factor,
-and then uses StretchDIBits to copy this to the printer's dc.
-
-So far have tested printing from XP to
- - Acrobat Professional 6 (note that acrobat is usually set to
-   downgrade the resolution of its bitmaps to 150dpi)
- - HP Laserjet 2300d
- - HP Deskjet D4160
- - Lexmark Z515 inkjet, which should cover most bases.
-*/
-enum {
-    MAXPAGERANGES = 10
-};
 void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
-    // we remember some printer settings per process
-    static ScopedMem<DEVMODE> defaultDevMode;
-    static PrintScaleAdv defaultScaleAdv = PrintScaleAdv::Shrink;
-    static bool hasDefaults = false;
-
-    Printer* printer = nullptr;
-
-    if (!hasDefaults) {
-        hasDefaults = true;
-        if (str::EqI(gGlobalPrefs->printerDefaults.printScale, "fit")) {
-            defaultScaleAdv = PrintScaleAdv::Fit;
-        } else if (str::EqI(gGlobalPrefs->printerDefaults.printScale, "none")) {
-            defaultScaleAdv = PrintScaleAdv::None;
-        }
-    }
-
-    bool printSelection = false;
-    Vec<PRINTPAGERANGE> ranges;
-    Vec<SelectionOnPage>* sel;
-
     if (!HasPermission(Perm::PrinterAccess)) {
         return;
     }
@@ -685,127 +652,19 @@ void PrintCurrentFile(MainWindow* win, bool waitForCompletion) {
     }
     AbortPrinting(win);
 
-    PRINTDLGEXW pdex{};
-    pdex.lStructSize = sizeof(PRINTDLGEXW);
-    pdex.hwndOwner = win->hwndFrame;
-    pdex.Flags = PD_USEDEVMODECOPIESANDCOLLATE | PD_COLLATE;
-    if (!win->CurrentTab()->selectionOnPage) {
-        pdex.Flags |= PD_NOSELECTION;
-    }
-    pdex.nCopies = 1;
-    /* by default print all pages */
-    pdex.nPageRanges = 1;
-    pdex.nMaxPageRanges = MAXPAGERANGES;
-    PRINTPAGERANGE* ppr = AllocArray<PRINTPAGERANGE>(MAXPAGERANGES);
-    pdex.lpPageRanges = ppr;
-    ppr->nFromPage = 1;
-    ppr->nToPage = nPages;
-    pdex.nMinPage = 1;
-    pdex.nMaxPage = nPages;
-    pdex.nStartPage = START_PAGE_GENERAL;
-
-    Print_Advanced_Data advanced(PrintRangeAdv::All, defaultScaleAdv);
-    ScopedMem<DLGTEMPLATE> dlgTemplate; // needed for RTL languages
-    HPROPSHEETPAGE hPsp = CreatePrintAdvancedPropSheet(&advanced, dlgTemplate);
-    pdex.lphPropertyPages = &hPsp;
-    pdex.nPropertyPages = hPsp ? 1 : 0;
-
-    PrintData* pd = nullptr;
-    DEVMODE* devMode = nullptr;
-    // restore remembered settings
-    if (defaultDevMode) {
-        DEVMODE* p = defaultDevMode.Get();
-        pdex.hDevMode = GlobalMemDup(p, p->dmSize + p->dmDriverExtra);
-    }
-
-    HRESULT res = PrintDlgExW(&pdex);
-    auto action = pdex.dwResultAction;
-    if (!stillCurrent()) goto Exit;
-    if (res != S_OK) {
-        logf("PrintCurrentFile: PrintDlgEx failed\n");
-        MessageBoxWarning(win->hwndFrame, _TRA("Couldn't initialize printer"), _TRA("Printing problem."));
-        goto Exit;
-    }
-    if (action != PD_RESULT_PRINT && action != PD_RESULT_APPLY) goto Exit;
-    defaultScaleAdv = advanced.scale;
-    if (pdex.hDevMode) {
-        devMode = (DEVMODEW*)GlobalLock(pdex.hDevMode);
-        if (devMode) {
-            defaultDevMode.Set((DEVMODEW*)memdup(devMode, devMode->dmSize + devMode->dmDriverExtra));
-            GlobalUnlock(pdex.hDevMode);
-        }
-    }
-    if (action == PD_RESULT_APPLY) goto Exit;
-
-    if (!pdex.hDevNames) {
-        MessageBoxWarning(win->hwndFrame, _TRA("Couldn't get printer name"), _TRA("Printing problem."));
-        goto Exit;
-    }
-
+    if (!stillCurrent() || nPages <= 0) return;
+    auto pd = std::make_unique<PrintData>(engine, rotation, tab->selectionOnPage);
+    pd->advData.scale = PreviewScale(gGlobalPrefs->printerDefaults.printScale);
     {
-        DEVNAMES* devNames = (DEVNAMES*)GlobalLock(pdex.hDevNames);
-        if (devNames) {
-            // printerInfo.pDriverName = (LPWSTR)devNames + devNames->wDriverOffset;
-            WCHAR* printerName = (WCHAR*)devNames + devNames->wDeviceOffset;
-            char* name = ToUtf8Temp(printerName);
-            printer = NewPrinter(name);
-            // printerInfo.pPortName = (LPWSTR)devNames + devNames->wOutputOffset;
-            GlobalUnlock(pdex.hDevNames);
-        }
+        PrintPreview preview(*pd, dm->CurrentPageNo());
+        if (!preview.show(win->hwndFrame) || !stillCurrent()) return;
     }
-
-    if (!printer) {
-        MessageBoxWarning(win->hwndFrame, _TRA("Couldn't initialize printer"), _TRA("Printing problem."));
-        goto Exit;
-    }
-
-    if (devMode && defaultDevMode) {
-        auto saved = defaultDevMode.Get();
-        printer->SetDevMode((DEVMODEW*)memdup(saved, saved->dmSize + saved->dmDriverExtra));
-    }
-
-    if (pdex.Flags & PD_CURRENTPAGE) {
-        PRINTPAGERANGE pr;
-        if (pdex.nPageRanges == 1 && pdex.lpPageRanges[0].nFromPage == pdex.lpPageRanges[0].nToPage) {
-            // Unified Print Dialog (which doesn't have a "Current page" option)
-            // sets PD_CURRENTPAGE when the custom range contains one page (2 or 2-2)
-            // with nFromPage and nToPage equal to the chosen page.
-            // PD_PAGENUMS isn't set in that case.
-            pr = pdex.lpPageRanges[0];
-        } else {
-            pr = {(DWORD)dm->CurrentPageNo(), (DWORD)dm->CurrentPageNo()};
-        }
-        ranges.Append(pr);
-    } else if (win->CurrentTab()->selectionOnPage && (pdex.Flags & PD_SELECTION)) {
-        printSelection = true;
-    } else if (!(pdex.Flags & PD_PAGENUMS)) {
-        PRINTPAGERANGE pr = {1, (DWORD)nPages};
-        ranges.Append(pr);
-    } else {
-        ReportIf(pdex.nPageRanges <= 0);
-        for (DWORD i = 0; i < pdex.nPageRanges; i++) {
-            ranges.Append(pdex.lpPageRanges[i]);
-        }
-    }
-
-    if (!stillCurrent()) goto Exit;
-    sel = printSelection ? tab->selectionOnPage : nullptr;
-    if (printSelection && !sel) goto Exit;
-    pd = new PrintData(engine, printer, ranges, advanced, rotation, sel);
-    printer = nullptr; // owned by PrintData
-
-    if (!waitForCompletion && !pd->failedEngineClone) {
-        PrintToDeviceOnThread(win, pd);
+    RememberPrintPreferences(*pd);
+    if (!waitForCompletion && pd->background) {
+        PrintToDeviceOnThread(win, pd.release());
     } else {
         PrintToDevice(*pd);
-        delete pd;
     }
-
-Exit:
-    delete printer;
-    free(ppr);
-    GlobalFree(pdex.hDevNames);
-    GlobalFree(pdex.hDevMode);
 }
 
 struct PaperSizeDesc {
@@ -1155,22 +1014,17 @@ bool PrintFile2(EngineBase* engine, char* printerName, bool displayErrors, const
     auto devMode = printer->devMode;
     devMode->dmPaperSize = GetPaperSize(engine);
     {
-        Print_Advanced_Data advanced;
-        Vec<PRINTPAGERANGE> ranges;
-
-        ApplyPrintSettings(printer, settings, engine->PageCount(), ranges, advanced);
+        PrintData pd(engine, printer);
+        ApplyPrintSettings(printer, settings, engine->PageCount(), pd.ranges, pd.advData);
         if (printer->output && path::IsSame(printer->output, engine->FilePath())) {
             logf("PrintFile2: output would overwrite the source document\n");
-            delete printer;
             return false;
         }
 
-        if (advanced.rotation == PrintRotationAdv::Auto && devMode->dmPaperSize == 0) {
+        if (pd.advData.rotation == PrintRotationAdv::Auto && devMode->dmPaperSize == 0) {
             SelectPaperForPage(engine, printer);
         }
 
-        // takes ownership of printer
-        PrintData pd(engine, printer, ranges, advanced);
         ok = PrintToDevice(pd);
         if (!ok) {
             logfa("PrintToDevice: failed\n");
