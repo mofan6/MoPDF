@@ -1,7 +1,9 @@
-[![MoPDF 1.2.2 · 按 Ctrl + E 打开书架，按分组整理文档和文件夹](docs/images/cover.png)](docs/images/shelf.png)
+[![MoPDF · 秒开万页 PDF，本机实测首屏约 0.3 秒](docs/images/large-documents.png)](docs/images/home.png)
+
+<!-- 固定首图为「秒开万页 PDF」原版海报。发布新版本时保留这张图和首图位置，新海报放在下载区下方。 -->
 
 <p align="center">
-  <strong><a href="https://github.com/mofan6/MoPDF/releases/tag/v1.2.2">下载 MoPDF</a></strong>
+  <strong><a href="https://github.com/mofan6/MoPDF/releases/tag/v1.2.2">下载 MoPDF 1.2.2</a></strong>
   &nbsp; · &nbsp; <a href="docs/guide.md">图文手册</a>
   &nbsp; · &nbsp; <a href="app/docs/MoPDF-Guide.pdf">离线指南</a>
   &nbsp; · &nbsp; <a href="https://github.com/mofan6/MoPDF/issues">反馈问题</a>
@@ -29,6 +31,16 @@
 安装版默认勾选常用文档格式关联，应用关联时会请求管理员权限。便携版解压后，双击 `MoPDF.exe` 即可使用。阅读指南和界面字体已内置。
 
 本版未做数字签名。可在下载后核对 [SHA-256 校验值](docs/SHA256SUMS.txt)。
+
+<!-- 新功能海报从这里开始，每张使用独立文件，保留已有海报。 -->
+
+[![按 Ctrl + E 打开书架，按分组整理文档和文件夹](docs/images/cover.png)](docs/images/shelf.png)
+
+**书架**　把文件和文件夹拖进书架，按分组整理。也可以在“最近打开”里右键把文档加入书架。移除书架里的链接会保留原文件。
+
+[![无缝连读 PDF、跨页截图和打印预览](docs/images/seamless-reading.png)](docs/images/reading-wisteria-light.png)
+
+**无缝阅读**　单页连续滚动时可以去掉页间留白。按 <kbd>Ctrl + Shift + C</kbd> 跨页截图，按 <kbd>Ctrl + P</kbd> 预览打印效果。
 
 [![全文搜索和 PDF 批注，点击目录可直接跳转到章节](docs/images/study.png)](docs/images/reading.png)
 
