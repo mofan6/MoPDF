@@ -4,6 +4,7 @@
 #include "utils/BaseUtil.h"
 #include "utils/WinUtil.h"
 #include "utils/ZipUtil.h"
+#include "utils/LzmaSimpleArchive.h"
 
 #include "MoPDFConfig.h"
 
@@ -69,7 +70,33 @@ static void FreeTranslations() {
     gTranslationCache = nullptr;
 }
 
-static void ParseTranslationsTxt(const StrSpan& d, const char* langCode) {
+static bool LoadLanguage(const char* langCode) {
+    LoadedDataResource resource{};
+    if (!LockDataResource(2, &resource)) return false;
+    if (resource.dataSize >= 4 && !memcmp(resource.data, "LzSA", 4)) {
+        lzma::SimpleArchive archive{};
+        if (!lzma::ParseSimpleArchive(resource.data, resource.dataSize, &archive)) return false;
+        ScopedMem<u8> english(lzma::GetFileDataByName(&archive, "en", nullptr));
+        ScopedMem<u8> values(lzma::GetFileDataByName(&archive, langCode, nullptr));
+        if (!english.Get() || !values.Get()) return false;
+        StrVec keys, translations;
+        Split(&keys, (const char*)english.Get(), "\n");
+        Split(&translations, (const char*)values.Get(), "\n");
+        if (keys.Size() != translations.Size()) return false;
+        FreeTranslations();
+        gTranslationCache = new StrVec();
+        for (int i = 0; i < keys.Size(); ++i) {
+            gTranslationCache->Append(UnescapeTemp(keys[i]));
+            gTranslationCache->Append(*translations[i] ? UnescapeTemp(translations[i]) : nullptr);
+        }
+        return true;
+    }
+
+    // Legacy and Visual Studio resources carry the entire table as text.
+    auto data = UnpackReaderData(resource.data, resource.dataSize);
+    if (data.empty()) return false;
+    defer { data.Free(); };
+    const StrSpan d((const char*)data.data(), data.Size());
     langCode = str::JoinTemp(langCode, ":");
     auto nLangCode = str::Len(langCode);
 
@@ -125,6 +152,7 @@ static void ParseTranslationsTxt(const StrSpan& d, const char* langCode) {
     if (nUntranslated > 0 && !str::Eq(langCode, "en:")) {
         logf("Untranslated strings: %d for lang '%s'\n", nUntranslated, langCode);
     }
+    return true;
 }
 
 // don't free the result
@@ -187,15 +215,11 @@ void SetCurrentLangByCode(const char* langCode) {
         // in debug we want to execute this code to catch errors
         return;
     }
-    auto data = LoadDataResource(2);
-    if (data.empty()) {
+    if (!LoadLanguage(gCurrLangCode)) {
         FreeTranslations();
         gCurrLangIdx = 0;
         gCurrLangCode = GetLangCodeByIdx(0);
-        return;
     }
-    ParseTranslationsTxt(StrSpan((const char*)data.data(), data.Size()), langCode);
-    data.Free();
 }
 
 const char* ValidateLangCode(const char* langCode) {

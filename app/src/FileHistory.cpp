@@ -165,6 +165,7 @@ bool FileHistory::MarkFileInexistent(const char* filePath, bool hide) const {
     // back in the Frequently Read list
     delete state->thumbnail;
     state->thumbnail = nullptr;
+    state->thumbnailRequest = 0;
     state->openCount >>= 2;
     state->isMissing = hide;
     return true;

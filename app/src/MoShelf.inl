@@ -28,6 +28,14 @@ struct GroupRail {
     int page=-1, selected=-1;
     bool fading=false, moving=false;
 };
+struct Cover {
+    string path;
+    std::unique_ptr<gp::Bitmap> image;
+    bool ready = false;
+    int link = -1;
+    Rect area;
+    Spring fade{0,0,0,165};
+};
 struct View {
     GroupRail rail;
     string group;
@@ -35,6 +43,9 @@ struct View {
     std::vector<Entry> rows;
     std::vector<Location> trail{{}};
     Assoc::FormatIcons icons;
+    // Keep only the cards on screen. Retiring a slot cancels its queued work.
+    std::vector<std::shared_ptr<Cover>> covers;
+    bool decoding = false;
     int groupPage = 0, groupPages = 1, groupCapacity = 1;
     int pages = 1, wheel = 0, divider = 0;
     bool loading = false, failed = false;
@@ -79,6 +90,78 @@ struct View {
 
 static bool allowed() {
     return !gPluginMode && HasPermission(Perm::DiskAccess | Perm::SavePreferences);
+}
+
+struct CoverBatch {
+    struct Request {
+        std::weak_ptr<Cover> slot;
+        string path;
+        std::unique_ptr<gp::Bitmap> image;
+    };
+    HWND frame;
+    std::weak_ptr<View> view;
+    int pixels;
+    std::vector<Request> requests;
+};
+static void queueCovers(MainWindow* win);
+static void coversReady(CoverBatch* batch) {
+    std::unique_ptr<CoverBatch> owned(batch);
+    auto view = batch->view.lock();
+    auto win = FindMainWindowByHwnd(batch->frame);
+    if (!view || !win || win->shelf != view) return;
+    view->decoding = false;
+    if (!allowed()) return;
+    bool visible = win->IsCurrentTabShelf() && !win->liveResize;
+    for (auto& request : batch->requests) {
+        auto slot = request.slot.lock();
+        if (!slot) continue;
+        slot->ready = true;
+        slot->image = std::move(request.image);
+        // Start the fade on the first frame that can actually present it.
+        // The home-to-shelf transition may still be showing a snapshot.
+        if (visible && slot->image && motion() && animate(win->hwndCanvas,0x4d51)) continue;
+        slot->fade.move(1,true);
+        if (visible) {
+            auto rect = ToRECT(slot->area);
+            InvalidateRect(win->hwndCanvas, &rect, FALSE);
+        }
+    }
+    if (visible) queueCovers(win);
+}
+static void decodeCovers(CoverBatch* batch) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    {
+        ScopedOle ole;
+        for (auto& request : batch->requests) {
+            if (request.slot.expired()) continue;
+            request.image.reset(LoadShelfCover(request.path.c_str(),batch->pixels));
+            ResetTempAllocator();
+        }
+    }
+    uitask::Post(MkFunc0<CoverBatch>(coversReady,batch),"MoPDF:shelf-covers");
+    AtomicIntDec(&gDangerousThreadCount);
+}
+static void queueCovers(MainWindow* win) {
+    auto& view = *win->shelf;
+    if (view.decoding || win->liveResize || !allowed()) return;
+    // One worker per shelf. Small batches let a new page preempt an old one.
+    CoverBatch* batch = nullptr;
+    for (auto& slot : view.covers) {
+        if (!slot || slot->ready) continue;
+        if (!batch) batch = new CoverBatch{win->hwndFrame,win->shelf,std::clamp(DpiScale(win->hwndCanvas,192),192,384)};
+        batch->requests.push_back({slot,slot->path});
+        if (batch->requests.size() == 4) break;
+    }
+    if (!batch) return;
+    AtomicIntInc(&gDangerousThreadCount);
+    HANDLE thread = StartThread(MkFunc0<CoverBatch>(decodeCovers,batch),"MoPDF:shelf-covers");
+    if (thread) {
+        view.decoding = true;
+        CloseHandle(thread);
+    } else {
+        AtomicIntDec(&gDangerousThreadCount);
+        delete batch;
+    }
 }
 static void repaint(MainWindow* win, bool switchingPage = false) {
     if (!switchingPage && !win->IsCurrentTabShelf()) return;
@@ -146,6 +229,7 @@ static void scan(Scan* job) {
 }
 static void browse(MainWindow* win) {
     auto& v = *win->shelf;
+    v.covers.clear();
     if (!v.inFolder()) {
         v.rebuild();
     } else {

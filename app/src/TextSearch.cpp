@@ -121,7 +121,7 @@ void TextSearch::SetDirection(TextSearch::Direction direction) {
         // or crossing a page. Resume at the actual boundary of the last hit.
         findPage = forward ? endPage : startPage;
         findIndex = forward ? endGlyph : startGlyph;
-        pageText = textCache->GetTextForPage(findPage);
+        pageText = textCache->GetSearchText(findPage);
     }
 }
 
@@ -133,7 +133,7 @@ void TextSearch::SetLastResult(TextSelection* sel) {
     searchHitStartAt = startPage;
     findPage = endPage;
     findIndex = endGlyph;
-    pageText = textCache->GetTextForPage(findPage);
+    pageText = textCache->GetSearchText(findPage);
     forward = true;
 }
 
@@ -217,7 +217,7 @@ TextSearch::PageAndOffset TextSearch::MatchEnd(const WCHAR* start) const {
             // -> skip to next page
             ++currentPage;
             if (WasCanceled(progressCb)) return notFound;
-            end = currentPageText = textCache->GetTextForPage(currentPage);
+            end = currentPageText = textCache->GetSearchText(currentPage);
         }
         // treat "??" and "? ?" differently, since '?' could have been a word
         // character that's just missing an encoding (and '?' is the replacement
@@ -230,7 +230,7 @@ TextSearch::PageAndOffset TextSearch::MatchEnd(const WCHAR* start) const {
                 // treat page break as whitespace, too
                 ++currentPage;
                 if (WasCanceled(progressCb)) return notFound;
-                end = currentPageText = textCache->GetTextForPage(currentPage);
+                end = currentPageText = textCache->GetSearchText(currentPage);
                 SkipWhitespace(end);
             }
         }
@@ -308,7 +308,7 @@ bool TextSearch::FindStartingAtPage(int pageNo) {
 
         Reset();
 
-        pageText = textCache->GetTextForPage(pageNo, &findIndex);
+        pageText = textCache->GetSearchText(pageNo, &findIndex);
         if (pageText) {
             if (forward) {
                 findIndex = 0;
@@ -318,7 +318,7 @@ bool TextSearch::FindStartingAtPage(int pageNo) {
                 if (forward) {
                     if (findPage != r.page) {
                         findPage = r.page;
-                        pageText = textCache->GetTextForPage(findPage);
+                        pageText = textCache->GetSearchText(findPage);
                     }
                     findIndex = r.offset;
                 }
@@ -361,7 +361,7 @@ TextSel* TextSearch::FindNext() {
         if (forward) {
             findPage = finalGlyph.page;
             findIndex = finalGlyph.offset;
-            pageText = textCache->GetTextForPage(findPage);
+            pageText = textCache->GetSearchText(findPage);
         }
         return &result;
     }

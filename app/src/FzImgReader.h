@@ -12,3 +12,5 @@ Gdiplus::Bitmap* FzImageFromData(const ByteSlice&);
 
 Gdiplus::Bitmap* BitmapFromData(const ByteSlice&);
 RenderedBitmap* LoadRenderedBitmap(const char* path);
+// Caller owns the returned image. No UI, file history or persistent cache.
+Gdiplus::Bitmap* LoadShelfCover(const char* path, int edge);

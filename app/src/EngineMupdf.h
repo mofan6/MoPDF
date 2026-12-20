@@ -28,7 +28,6 @@ struct FzPageInfo {
     Vec<IPageElement*> allElements;
     bool elementsNeedRebuilding = true;
 
-    RectF mediabox{};
     Vec<FitzPageImageInfo*> images;
 
     // if false, only loaded page (fast)
@@ -52,6 +51,7 @@ class EngineMupdf : public EngineBase {
     ByteSlice GetFileData() override;
     bool SaveFileAs(const char* copyFileName) override;
     PageText ExtractPageText(int pageNo) override;
+    PageText ExtractSearchText(int pageNo) override;
 
     bool HasClipOptimizations(int pageNo) override;
     TempStr GetPropertyTemp(const char* name) override;
@@ -85,7 +85,12 @@ class EngineMupdf : public EngineBase {
     fz_document* _doc = nullptr;
     pdf_document* pdfdoc = nullptr;
     struct PdfiumView* pdfiumView = nullptr;
-    Vec<FzPageInfo*> pages;
+    // Layout only needs the bounds. Allocate the page and its element lists on first use.
+    struct PageSlot {
+        RectF mediabox;
+        FzPageInfo* info;
+    };
+    Vec<PageSlot> pages;
     fz_outline* outline = nullptr;
     fz_outline* attachments = nullptr;
     pdf_obj* pdfInfo = nullptr;

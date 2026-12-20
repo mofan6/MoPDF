@@ -10,30 +10,92 @@
 #include "utils/WinUtil.h"
 #include "utils/DirIter.h"
 #include "utils/FileUtil.h"
+#include "utils/LzmaSimpleArchive.h"
 
 extern "C" {
 #include <unarr.h>
 #include <zlib.h>
 }
 
-// Packed resources are built by build-mopdf.py. The regular Visual Studio
-// projects can still embed the original files directly.
+static bool InflateBlock(const u8* src, u32 len, u8* dst, u32 size) {
+    z_stream z{};
+    z.next_in = (Bytef*)src;
+    z.avail_in = len;
+    if (inflateInit(&z) != Z_OK) return false;
+    z.next_out = dst;
+    z.avail_out = size;
+    bool ok = inflate(&z, Z_FINISH) == Z_STREAM_END && z.total_out == size && !z.avail_in;
+    inflateEnd(&z);
+    return ok;
+}
+
+// Each worker writes to a disjoint slice of the font. The calling thread
+// participates, so a busy or unavailable Windows pool can never block progress.
+struct FontBlocks {
+    static constexpr int count = 8;
+    const u8* streams[count];
+    u32 lengths[count];
+    bool decoded[count]{};
+    LONG next = -1;
+    u8* dest;
+    u32 size;
+    bool dense;
+    static void CALLBACK Run(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+        auto& job = *static_cast<FontBlocks*>(context);
+        for (;;) {
+            LONG i = InterlockedIncrement(&job.next);
+            if (i >= count) break;
+            u32 offset = job.size * i / count;
+            u32 bytes = job.size * (i + 1) / count - offset;
+            job.decoded[i] = job.dense ?
+                lzma::Decompress(job.streams[i], job.lengths[i], job.dest + offset, bytes) :
+                InflateBlock(job.streams[i], job.lengths[i], job.dest + offset, bytes);
+        }
+    }
+    bool decode(const u8* src, u32 len) {
+        if (len < sizeof(lengths) || size < count) return false;
+        memcpy(lengths, src, sizeof(lengths));
+        src += sizeof(lengths);
+        len -= sizeof(lengths);
+        for (int i = 0; i < count; i++) {
+            if (!lengths[i] || lengths[i] > len) return false;
+            streams[i] = src;
+            src += lengths[i];
+            len -= lengths[i];
+        }
+        if (len) return false;
+        auto work = CreateThreadpoolWork(Run, this, nullptr);
+        if (work) {
+            int workers = std::min(count, (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+            for (int i = 1; i < workers; ++i) SubmitThreadpoolWork(work);
+        }
+        Run(nullptr, this, nullptr);
+        if (work) {
+            WaitForThreadpoolWorkCallbacks(work, TRUE);
+            CloseThreadpoolWork(work);
+        }
+        for (bool ok : decoded) if (!ok) return false;
+        return true;
+    }
+};
+
+// The regular Visual Studio projects can still embed the original files directly.
 ByteSlice UnpackReaderData(const u8* src, int len) {
     if (!src || len <= 0) return {};
-    if (len < 4 || memcmp(src, "MoZ1", 4)) return ByteSlice(src, len).Clone();
+    bool dense = len >= 4 && !memcmp(src, "MoL2", 4);
+    bool split = dense || (len >= 4 && !memcmp(src, "MoZ2", 4));
+    if (!split && (len < 4 || memcmp(src, "MoZ1", 4))) return ByteSlice(src, len).Clone();
     if (len <= 8) return {};
     u32 size;
     memcpy(&size, src + 4, sizeof(size));
     if (!size || size > 64 * 1024 * 1024) return {};
-    z_stream z{};
-    z.next_in = (Bytef*)src + 8;
-    z.avail_in = len - 8;
-    if (inflateInit(&z) != Z_OK) return {};
     auto data = (u8*)malloc(size + 1);
-    z.next_out = data;
-    z.avail_out = size;
-    bool ok = data && inflate(&z, Z_FINISH) == Z_STREAM_END && z.total_out == size && !z.avail_in;
-    inflateEnd(&z);
+    if (!data) return {};
+    FontBlocks blocks{};
+    blocks.dest = data;
+    blocks.size = size;
+    blocks.dense = dense;
+    bool ok = split ? blocks.decode(src + 8, len - 8) : InflateBlock(src + 8, len - 8, data, size);
     if (!ok) {
         free(data);
         return {};

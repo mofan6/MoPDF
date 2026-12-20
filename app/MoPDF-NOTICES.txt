@@ -1,17 +1,17 @@
-MoPDF 1.2.2  |  Windows x64, x86 and ARM64
-Modified on 2026-12-20. Based on SumatraPDF 3.6.1.
+MoPDF 1.2.3  |  Windows x64, x86 and ARM64
+Modified on 2026-12-21. Based on SumatraPDF 3.6.1.
 Copyright 2006-2026 SumatraPDF and MoPDF contributors (GPLv3).
 The full license texts and credits are embedded in MoPDF.exe.
 Open About > Licenses to view them.
 Original source https://github.com/sumatrapdfreader/sumatrapdf/tree/3.6.1rel
 Revision 16c59fde8b824ab54c56f23aef910a6fdd874ad0
-MoPDF corresponding source https://github.com/mofan6/MoPDF/releases/tag/v1.2.2
+MoPDF corresponding source https://github.com/mofan6/MoPDF/releases/tag/v1.2.3
 The code and its dependencies retain their original licenses.
 See COPYING, COPYING.BSD, AUTHORS and mupdf/COPYING in the accompanying source.
 New MoPDF modifications are made available under GPLv3, with AGPLv3 applying to
 the combination with MuPDF as provided under section 13. No warranty is provided.
 
-Source and build changes, 2026-12-20
+Source and build changes, 2026-12-21
 The Windows app, build targets, translation catalogs and local tools use
 the MoPDF name. References to "upstream" in code and "Upstream reader patch"
 in ext/ and mupdf/ refer to the SumatraPDF revision identified above.

@@ -274,6 +274,9 @@ struct DisplayModel : DocController {
 
     /* allow resizing a window without triggering a new rendering (needed for window destruction) */
     AtomicBool pauseRendering = 0;
+
+    // Protected by RenderCache::cacheAccess. Zero while this tab is visible.
+    ULONGLONG bitmapCacheExpiry = 0;
 };
 
 extern bool gPredictiveRender;

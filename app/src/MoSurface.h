@@ -8,7 +8,7 @@ constexpr const wchar_t* uiFace=L"HarmonyOS Sans SC Medium";
 // Stable pointers for retained tooltips and menu entries, also after a language change.
 const char* local(const char* key,const char* simplified,const char* english=nullptr);
 const wchar_t* ui(const char* key,const char* simplified,const char* english=nullptr);
-void registerFace();
+void registerFace(ByteSlice& prepared);
 void captionMark(HDC,int,int,int);
 void settings(MainWindow*);
 void toggleReadingOption(MainWindow*, int);

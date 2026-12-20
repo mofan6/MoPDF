@@ -152,6 +152,7 @@ void SetFileStatePath(FileState* fs, const char* path) {
         return;
     }
     str::ReplaceWithCopy(&fs->filePath, path);
+    fs->thumbnailRequest = 0;
 }
 
 void SetFileStatePath(FileState* fs, const WCHAR* path) {

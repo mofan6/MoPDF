@@ -40,35 +40,90 @@ def run(cmd):
         return False
     return True
 
-def packed(path, data):
-    # No subsetting or conversion. One length-prefixed zlib stream per asset
-    # lets the reader restore just the requested font or text file.
-    header = b'MoZ1' + struct.pack('<I', len(data))
-    if path.exists():
-        old = path.read_bytes()
+def lzsa_stream(data):
+    blob = lzma.compress(data, format=lzma.FORMAT_ALONE)
+    return b'\0' + blob[:5] + blob[13:]
+
+def packed(path, data, *, document_font=False):
+    # Keep the startup face on fast deflate. Split multi-MiB fonts into eight
+    # independent streams decoded directly into the final buffer by ZipUtil.
+    blocks = 8 if len(data) >= 4 << 20 else 1
+    dense = document_font and blocks > 1
+    tag = (b'MoL2' if dense else b'MoZ2') if blocks > 1 else b'MoZ1'
+    header = tag + struct.pack('<I', len(data))
+    old = path.read_bytes() if path.exists() else b''
+    if old.startswith(header):
         try:
-            if old.startswith(header) and zlib.decompress(old[8:]) == data:
-                return path
-        except zlib.error:
+            pos = len(header)
+            lengths = [len(old)-pos]
+            if blocks > 1:
+                lengths = struct.unpack_from('<8I', old, pos)
+                pos += 32
+            for i, length in enumerate(lengths):
+                stream = old[pos:pos+length]
+                pos += length
+                if dense:
+                    plain = lzma.decompress(stream[1:6] + b'\xff' * 8 + stream[6:], format=lzma.FORMAT_ALONE, memlimit=32 << 20)
+                else:
+                    plain = zlib.decompress(stream)
+                if plain != data[i*len(data)//blocks:(i+1)*len(data)//blocks]:
+                    break
+            else:
+                if pos == len(old):
+                    return path
+        except (lzma.LZMAError, zlib.error, struct.error):
             pass
-    path.write_bytes(header + zlib.compress(data, 9))
+    chunks = []
+    for i in range(blocks):
+        piece = data[i*len(data)//blocks:(i+1)*len(data)//blocks]
+        chunks.append(lzsa_stream(piece) if dense else zlib.compress(piece, 9))
+    if blocks > 1:
+        header += struct.pack('<8I', *map(len, chunks))
+    path.write_bytes(header + b''.join(chunks))
     return path
 
+def pack_translations(path):
+    # Transpose the source table once. Keep the keys once and only decompress
+    # the active language. Reuse the reader's checksummed LzSA container.
+    rows = []
+    codes = set()
+    for line in (src/'translations/translations-good.txt').read_bytes().splitlines()[2:]:
+        if not line:
+            continue
+        code, value = line.split(b':', 1)
+        if not code:
+            rows.append({b'en': value})
+        elif code in rows[-1]:
+            raise ValueError(f'Duplicate language {code!r} for {rows[-1][b"en"]!r}')
+        else:
+            rows[-1][code] = value
+            codes.add(code)
+    header = bytearray(struct.pack('<4sI', b'LzSA', 1 + len(codes)))
+    body = bytearray()
+    for code in [b'en', *sorted(codes)]:
+        data = b'\n'.join(row.get(code, b'') for row in rows)
+        blob = lzsa_stream(data)
+        header += struct.pack('<IIIIQ', 25+len(code), len(blob), len(data), zlib.crc32(data), 0) + code + b'\0'
+        body += blob
+    path.write_bytes(header + struct.pack('<I', zlib.crc32(header)) + body)
+
 def pack_pdfium(path, dll):
-    # LzSA stream: no branch filter, five LZMA properties, compressed bytes.
-    # Only the first use decodes the DLL. Reject stale or truncated build caches.
-    header = struct.pack('<I', len(dll)) + hashlib.sha256(dll).digest() + b'\0'
+    # LzSA already supports the reversible x86 branch transform. ARM64 uses
+    # plain LZMA. Store the five decoder properties alongside the raw stream.
+    x86 = arch in ('x86', 'x64')
+    filters = [{'id': lzma.FILTER_X86}] if x86 else []
+    filters.append({'id': lzma.FILTER_LZMA1, 'dict_size': 8 << 20, 'lc': 3, 'lp': 0, 'pb': 2})
+    props = struct.pack('<BI', (2 * 5 + 0) * 9 + 3, 8 << 20)
+    header = struct.pack('<I', len(dll)) + hashlib.sha256(dll).digest() + bytes([x86]) + props
     if path.exists():
         cached = path.read_bytes()
         if cached.startswith(header):
-            stream = cached[37:42] + b'\xff' * 8 + cached[42:]
             try:
-                if lzma.decompress(stream, format=lzma.FORMAT_ALONE, memlimit=32 << 20) == dll:
+                if lzma.decompress(cached[len(header):], format=lzma.FORMAT_RAW, filters=filters) == dll:
                     return
             except lzma.LZMAError:
                 pass
-    blob = lzma.compress(dll, format=lzma.FORMAT_ALONE)
-    path.write_bytes(header + blob[:5] + blob[13:])
+    path.write_bytes(header + lzma.compress(dll, format=lzma.FORMAT_RAW, filters=filters))
 
 def prepare_pdfium():
     # Distribution wheels provide PDFium's native library and its license bundle.
@@ -104,10 +159,13 @@ sourceHeaders={'MoPDF':headers,'utils':headers,'test_util':headers}
 homeHeaders=max(f.stat().st_mtime for f in (src/'src').glob('Mo*.inl'))
 def make(job):
     f,obj,cmd=job
-    if obj.is_file() and obj.stat().st_mtime>sourceHeaders.get(obj.parent.name,0) and obj.stat().st_mtime>max(f.stat().st_mtime,homeHeaders if f.name in ('HomePage.cpp','MoPDF.cpp','Print.cpp','EngineMupdf.cpp','EngineMuPDF.cpp') else 0) and not args.rebuild: return True
+    usesInlines = f.name in ('HomePage.cpp','MoPDF.cpp','Print.cpp','EngineMupdf.cpp','EngineMuPDF.cpp','FzImgReader.cpp')
+    modified = max(f.stat().st_mtime, sourceHeaders.get(obj.parent.name,0), homeHeaders if usesInlines else 0, buildScriptTime)
+    if not args.rebuild and obj.is_file() and obj.stat().st_mtime > modified: return True
     good=run(cmd)
     if not good:obj.unlink(missing_ok=True)
     return good
+buildScriptTime = (src/'build-mopdf.py').stat().st_mtime
 jobs=[];groups={};libs=[]
 target='test_util' if args.test else 'MoPDF'
 projects=[] if args.test else 'zlib dav1d libdjvu libwebp libheif unrar unarrlib chm mupdf-libs mupdf utils'.split()
@@ -118,7 +176,7 @@ for name in [*projects,target]:
     uni=any(i.findtext('CharacterSet')=='Unicode' and active(i) for i in project.findall('PropertyGroup'))
     defs=opts(cc,'PreprocessorDefinitions')+(['_UNICODE','UNICODE'] if uni else ['_MBCS'])
     common=['/D'+d for d in defs]+['/I'+d for d in opts(cc,'AdditionalIncludeDirectories')]
-    flags=['cl.exe','/nologo','/c','/MT','/O2' if name in ('MoPDF','utils','mupdf') else '/O1','/Oi','/Gy','/GF','/Gw','/bigobj','/GR' if name=='libheif' else '/GR-','/utf-8','/w','/Zc:inline']+common
+    flags=['cl.exe','/nologo','/c','/MT','/O2' if name in ('mupdf','zlib') else '/O1','/Oi','/Gy','/GF','/Gw','/bigobj','/GR' if name=='libheif' else '/GR-','/utf-8','/w','/Zc:inline']+common
     if cc.findtext('ExceptionHandling')=='Sync' or '/EHsc' in (cc.findtext('AdditionalOptions') or ''):flags+=['/EHsc']
     if cc.findtext('LanguageStandard')=='stdcpplatest':flags+=['/std:c++latest']
     objdir=out/name
@@ -138,7 +196,7 @@ for name in [*projects,target]:
             if not cmd:continue
             stem=f.stem
             if name=='mupdf' and f.suffix.lower() in ('.ttf','.otf','.cff'):
-                f=packed(objdir/(f.name+'.z'), f.read_bytes())
+                f=packed(objdir/(f.name+'.z'), f.read_bytes(), document_font=True)
             cmd=cmd.replace('$(IntDir)',str(objdir)).replace('%(Filename)',stem).replace('%(Identity)',str(f))
             obj=objdir/(stem+('_asm' if '_asm.obj' in cmd else '')+'.obj')
         assert f.exists(),f
@@ -169,7 +227,7 @@ if errors:sys.exit(1)
 if not args.test:
     prepare_pdfium()
     packed(out/'reader-font.z', (src/'gfx/HarmonyOS_Sans_SC_Medium.ttf').read_bytes())
-    packed(out/'reader-translations.z', (src/'translations/translations-good.txt').read_bytes())
+    pack_translations(out/'reader-translations.z')
     rc[1:1] = ['/dMOPDF_PDFIUM', '/I'+str(out)]
     if not run(rc):sys.exit(1)
 for name,objs in groups.items():

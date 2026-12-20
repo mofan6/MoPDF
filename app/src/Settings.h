@@ -339,6 +339,8 @@ struct FileState {
     Vec<int>* tocState;
     // thumbnails are saved as PNG files in MoPDF-cache directory
     RenderedBitmap* thumbnail;
+    // Runtime-only ticket for a pending or already attempted home preview.
+    u32 thumbnailRequest;
     // temporary value needed for FileHistory::cmpOpenCount
     size_t index;
     //

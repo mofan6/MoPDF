@@ -2,7 +2,7 @@
 #include "MoLandscape.inl"
 namespace Mo {
 HDC homeTile(int width,int height);
-namespace Shelf { static bool tickRail(MainWindow*,HDC); }
+namespace Shelf { static bool tickRail(MainWindow*,HDC); static bool tickCovers(MainWindow*,HDC); }
 // The reader buffer is the clean home plate. Hover never recreates the
 // link list, orders the history or re-rasterizes the whole landscape.
 void presentHome(MainWindow* win,HDC dc){
@@ -24,6 +24,7 @@ void presentHome(MainWindow* win,HDC dc){
         win->homeSlide.reset();
     }
     bool ticking=win->IsCurrentTabShelf()&&Shelf::tickRail(win,dc?nullptr:out);
+    if(win->IsCurrentTabShelf())ticking|=Shelf::tickCovers(win,dc?nullptr:out);
     for(auto link:win->staticLinks){
         if(link->shelfRow)continue; // painted together with the moving selection
         if(!link->dirty&&(!full||!link->tint.to))continue;
@@ -91,7 +92,6 @@ static void pages(G& g,float x,float y,float ratio,float intro){
         ink((id&1)?c.sun:c.fg, (int)(intro*195)),sinf(intro*8.f));
 }
 static gp::Bitmap* heroCache=nullptr;
-static gp::Bitmap* finishedHero=nullptr;
 static gp::Bitmap* birdLayer=nullptr;
 static HBITMAP resizeLandscape=nullptr;
 struct FanRegion {
@@ -100,13 +100,7 @@ struct FanRegion {
     float dpi=1,ratio=1,cx=0,cy=0;
 };
 static FanRegion fan;
-bool tickFan(MainWindow* win){
-    if(win->IsCurrentTabShelf())return false;
-    double now=frameTime();
-    float intro=ease((now-win->moIntroTime)/610.);
-    HWND hwnd=win->hwndCanvas;
-    if(fan.canvas!=hwnd||!heroCache||intro>=1||!motion()||
-       !win->buffer||GetUpdateRect(hwnd,nullptr,FALSE))return false;
+static bool paintFan(float intro){
     // Keep links, thumbnails, text and the hero background intact. Only the
     // flock of birds moves across the sky.
     if(!birdLayer||birdLayer->GetWidth()!=fan.w||birdLayer->GetHeight()!=fan.h){
@@ -124,6 +118,15 @@ bool tickFan(MainWindow* win){
         layer.ScaleTransform(fan.dpi,fan.dpi);
         pages(layer,fan.cx,fan.cy,fan.ratio,intro);
     }
+    return true;
+}
+bool tickFan(MainWindow* win){
+    if(win->IsCurrentTabShelf())return false;
+    double now=frameTime();
+    float intro=ease((now-win->moIntroTime)/610.);
+    HWND hwnd=win->hwndCanvas;
+    if(fan.canvas!=hwnd||!heroCache||intro>=1||!motion()||
+       !win->buffer||GetUpdateRect(hwnd,nullptr,FALSE)||!paintFan(intro))return false;
     int x=fan.left+fan.x,y=fan.top+fan.y;
     HDC dst=win->buffer->GetDC();
     {G g(dst);g.SetPageUnit(gp::UnitPixel);g.DrawImage(birdLayer,x,y,fan.w,fan.h);}
@@ -133,7 +136,6 @@ bool tickFan(MainWindow* win){
 void freeHero(){
     delete birdLayer;birdLayer=nullptr;
     delete heroCache;heroCache=nullptr;
-    delete finishedHero;finishedHero=nullptr;
     if(resizeLandscape){DeleteObject(resizeLandscape);resizeLandscape=nullptr;}
     fan.canvas=nullptr;
 }
@@ -160,18 +162,13 @@ static void hero(HWND hwnd,G& g,float x,float y,float w,float h,float progress,b
         landscape(canvas,w,h,schemeIndex(),true);
     }
     fan.canvas=nullptr;
-    if(!preview&&progress<1&&w>=510){
+    if(!preview&&w>=510){
         float ratio=std::min(h/237.f,w/750.f);
         int l=(int)floorf((cx-26*ratio)*dpi);
         int t=(int)floorf((cy-23*ratio)*dpi);
         int r=std::min(dx,(int)ceilf((cx+72*ratio)*dpi));
         int b=std::min(dy,(int)ceilf((cy+42*ratio)*dpi));
         fan={hwnd,(int)roundf(tr[4]),(int)roundf(tr[5]),l,t,r-l,b-t,dpi,ratio,cx,cy};
-    }
-    if(!preview&&progress>=1&&w>=510&&!finishedHero){
-        finishedHero=heroCache->Clone(0,0,dx,dy,PixelFormat32bppPARGB);
-        G final(finishedHero);final.SetPageUnit(gp::UnitPixel);final.SetSmoothingMode(gp::SmoothingModeAntiAlias);
-        final.ScaleTransform(dpi,dpi);pages(final,cx,cy,std::min(h/237.f,w/750.f),1);
     }
     auto layer=g.Save();g.ResetTransform();
     int leftPx=(int)roundf(tr[4]),topPx=(int)roundf(tr[5]);
@@ -196,9 +193,13 @@ static void hero(HWND hwnd,G& g,float x,float y,float w,float h,float progress,b
             }
         }
     }
-    if(!drawn)g.DrawImage(!preview&&progress>=1&&finishedHero?finishedHero:heroCache,leftPx,topPx,dx,dy);
+    if(!drawn)g.DrawImage(heroCache,leftPx,topPx,dx,dy);
+    // Composite the settled pose on the same small tile as moving frames.
+    // Keep the full-size landscape clean for reuse during live resize.
+    bool settled=fan.canvas&&progress>=1&&paintFan(1)&&
+        g.DrawImage(birdLayer,leftPx+fan.x,topPx+fan.y,fan.w,fan.h)==gp::Ok;
     g.Restore(layer);
-    if(w>=510&&(preview||progress<1)){
+    if(w>=510&&!settled){
         gp::GraphicsPath clip;shape(clip,0,0,w,h,22);g.SetClip(&clip);
         pages(g,cx,cy,std::min(h/237.f,w/750.f),progress);
     }

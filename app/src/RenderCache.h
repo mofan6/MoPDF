@@ -9,10 +9,7 @@ constexpr int RENDER_DELAY_FAILED = std::numeric_limits<int>::max() - 2;
 #define INVALID_TILE_RES ((USHORT) - 1)
 
 #define MAX_PAGE_REQUESTS 8
-// keep this value reasonably low, else we'll run out of
-// GDI resources/memory when caching many larger bitmaps
-// TODO: this should be based on amount of memory taken by rendered pages
-// i.e. one big page can use as much memory as lots of small pages
+// Hard cap on GDI objects, independent of the bitmap byte budget.
 #define MAX_BITMAPS_CACHED 128
 
 struct PageInfo;
@@ -48,6 +45,7 @@ struct BitmapCacheEntry {
 
     // owned by the BitmapCacheEntry
     RenderedBitmap* bitmap = nullptr;
+    i64 bytes = 0;
     bool outOfDate = false;
     int refs = 1;
 
@@ -83,6 +81,8 @@ struct PageRenderRequest {
 struct RenderCache {
     BitmapCacheEntry* cache[MAX_BITMAPS_CACHED]{};
     int cacheCount = 0;
+    i64 cacheBytes = 0;
+    i64 maxCacheBytes = 0;
     // make sure to never ask for requestAccess in a cacheAccess
     // protected critical section in order to avoid deadlocks
     CRITICAL_SECTION cacheAccess;
@@ -114,6 +114,8 @@ struct RenderCache {
     void Render(DisplayModel* dm, int pageNo, int rotation, float zoom, RectF pageRect,
                 const OnBitmapRendered& callback);
     void CancelRendering(DisplayModel* dm);
+    void SetTabVisible(DisplayModel* dm, bool visible);
+    DWORD TrimHiddenTabs();
     bool Exists(DisplayModel* dm, int pageNo, int rotation, float zoom = kInvalidZoom, TilePosition* tile = nullptr);
     void FreeForDisplayModel(DisplayModel* dm);
     void KeepForDisplayModel(DisplayModel* oldDm, DisplayModel* newDm);

@@ -34,6 +34,7 @@
 #include "resource.h"
 #include "Commands.h"
 #include "FileThumbnails.h"
+#include "FzImgReader.h"
 #include "HomePage.h"
 #include "Translations.h"
 #include "Version.h"

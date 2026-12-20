@@ -1,3 +1,68 @@
+bool RefreshHomeThumbnail(const char* path) {
+    bool visible=false;
+    for(auto win:gWindows){
+        if(!win->IsCurrentTabAbout() || win->IsCurrentTabShelf())continue;
+        for(auto link:win->staticLinks){
+            if(!str::EqI(link->target,path))continue;
+            RECT r=ToRECT(link->rect);
+            InvalidateRect(win->hwndCanvas,&r,FALSE);
+            visible=true;
+            break;
+        }
+    }
+    return visible;
+}
+
+namespace Mo {
+// Read a single batch of visible PNGs off the paint path. Only the UI thread
+// sees history entries. A reload or newly rendered thumbnail retires its ticket.
+struct HomePreview {
+    std::string file, png;
+    u32 ticket;
+    std::unique_ptr<RenderedBitmap> image;
+};
+using HomePreviews = std::vector<HomePreview>;
+static void finishPreviews(HomePreviews* batch) {
+    std::unique_ptr<HomePreviews> owned(batch);
+    if(!gFileHistory.states)return;
+    for(auto& item:*batch){
+        auto fs=gFileHistory.FindByPath(item.file.c_str());
+        if(!fs || fs->thumbnailRequest!=item.ticket || fs->thumbnail)continue;
+        if(!gGlobalPrefs->rememberOpenedFiles || !gGlobalPrefs->showStartPage){
+            fs->thumbnailRequest=0;
+            continue;
+        }
+        // Keep misses marked so an absent or damaged PNG never loops on paint.
+        if(!item.image || item.image->GetSize().IsEmpty())continue;
+        fs->thumbnailRequest=0;
+        if(RefreshHomeThumbnail(fs->filePath))fs->thumbnail=item.image.release();
+    }
+}
+static void readPreviews(HomePreviews* batch) {
+    {
+        ScopedOle ole;
+        for(auto& item:*batch)item.image.reset(LoadRenderedBitmap(item.png.c_str()));
+    }
+    uitask::Post(MkFunc0<HomePreviews>(finishPreviews,batch),"MoPDF:home-previews");
+    AtomicIntDec(&gDangerousThreadCount);
+}
+static void queuePreviews(HomePreviews& items) {
+    if(items.empty())return;
+    auto batch=new HomePreviews(std::move(items));
+    AtomicIntInc(&gDangerousThreadCount);
+    auto thread=StartThread(MkFunc0<HomePreviews>(readPreviews,batch),"MoPDF:home-previews");
+    if(thread)CloseHandle(thread);
+    else {
+        AtomicIntDec(&gDangerousThreadCount);
+        for(auto& item:*batch){
+            auto fs=gFileHistory.FindByPath(item.file.c_str());
+            if(fs && fs->thumbnailRequest==item.ticket)fs->thumbnailRequest=0;
+        }
+        delete batch;
+    }
+}
+}
+
 // Home layout for MoPDF. The old document history, permissions and activation
 // paths are reused; no PDF contents are sent to a web service.
 void DrawHomePage(MainWindow* win,HDC dc) {
@@ -160,13 +225,21 @@ void DrawHomePage(MainWindow* win,HDC dc) {
     // A native thumbnail is blitted after GDI+ releases the backing DC.
     struct Thumb {RenderedBitmap* bmp; Rect dest;};
     Vec<Thumb> thumbs;
+    HomePreviews previews;
     auto tabs=win->Tabs();
     for(int i=0;i<maxShown;i++){
         FileState* fs=files.At(i+win->moPage*capacity);
         float l=x+(i%nc)*(itemW+gap),t=y+(i/nc)*row;
         link(l,t,itemW,67,fs->filePath,fs->filePath);
         box(g,l,t,itemW,67,12,card,border);
-        auto bmp=win->liveResize?fs->thumbnail:LoadThumbnail(fs);
+        auto bmp=fs->thumbnail;
+        if(!bmp&&!win->liveResize&&!fs->thumbnailRequest){
+            static u32 ticket=0;
+            if(auto png=GetThumbnailPathTemp(fs->filePath)){
+                fs->thumbnailRequest=++ticket;
+                previews.push_back({fs->filePath,png,ticket});
+            }
+        }
         if(bmp && bmp->GetSize().dx>0 && bmp->GetSize().dy>0){
             auto sz=bmp->GetSize();
             float k=std::min(37.f/sz.dx,45.f/sz.dy);
@@ -193,5 +266,6 @@ void DrawHomePage(MainWindow* win,HDC dc) {
     }
     HDC d=g.GetHDC();
     if(d){for(const auto& thumb:thumbs)thumb.bmp->Blit(d,thumb.dest);g.ReleaseHDC(d);}
+    queuePreviews(previews);
 }
 

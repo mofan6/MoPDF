@@ -32,7 +32,7 @@ struct Face {
     float size=0;
     bool bold=false;
 };
-inline gp::PrivateFontCollection* uiPrivate=nullptr;
+gp::PrivateFontCollection* fallbackCollection();
 inline Face fontCache[52]{};
 inline unsigned replaceFont=0;
 static gp::Font* typeface(float size,bool bold,int family){
@@ -41,7 +41,7 @@ static gp::Font* typeface(float size,bool bold,int family){
     static bool fluent=[](){gp::FontFamily a(L"Segoe Fluent Icons");return a.GetLastStatus()==gp::Ok;}();
     const wchar_t* name=family==2?(fluent?L"Segoe Fluent Icons":L"Segoe MDL2 Assets"):
         uiFace;
-    f.font=new gp::Font(name,size,gp::FontStyleRegular,gp::UnitPixel,family==2?nullptr:uiPrivate);
+    f.font=new gp::Font(name,size,gp::FontStyleRegular,gp::UnitPixel,family==2?nullptr:fallbackCollection());
     return f.font;
 }
 enum TextStyle { TextBold=1, TextCenter=2, TextIcon=4, TextLatin=8, TextWrap=16, TextTint=32 };

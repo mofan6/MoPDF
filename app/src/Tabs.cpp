@@ -22,6 +22,7 @@
 #include "EngineBase.h"
 #include "EngineAll.h"
 #include "DisplayModel.h"
+#include "RenderCache.h"
 #include "GlobalPrefs.h"
 #include "MoPDF.h"
 #include "MoPDFProperties.h"
@@ -157,14 +158,13 @@ static void MaybeMigrateTab(WindowTab* tab, MainWindow* newWin) {
         return;
     }
 
-    RemoveTab(tab);
-
     if (!newWin) {
         newWin = CreateAndShowMainWindow(nullptr);
         if (!newWin) {
             return;
         }
     }
+    RemoveTab(tab);
 
     // TODO: we should be able to just slide the existing tab
     // into the new window, preserving its controller and
@@ -180,6 +180,8 @@ static void MaybeMigrateTab(WindowTab* tab, MainWindow* newWin) {
     // TabsOnChangedDoc(newWin);
     WindowTab* newTab = new WindowTab(newWin);
     newTab->SetFilePath(tab->filePath);
+    SaveCurrentWindowTab(newWin);
+    if (gRenderCache) gRenderCache->SetTabVisible(newWin->AsFixed(), false);
     newWin->currentTabTemp = AddTabToWindow(newWin, newTab);
     newWin->ctrl = nullptr;
     LoadArgs args(tab->filePath, newWin);

@@ -1,6 +1,7 @@
 // Run with python build-mopdf.py --test-reader. The save test creates its
 // own temporary destination. No user settings, document or printer is used.
 #include <mupdf/fitz.h>
+#include <mupdf/pdf.h>
 #include "utils/BaseUtil.h"
 #include <string_view>
 #include "utils/FileUtil.h"
@@ -14,8 +15,11 @@
 #include "MoShelfData.h"
 #include "DisplayMode.h"
 #include "DocController.h"
+#include "DocProperties.h"
 #include "EngineBase.h"
+#include "FzImgReader.h"
 #include "Annotation.h"
+#include "EngineMupdf.h"
 #include "EngineAll.h"
 #include "DisplayModel.h"
 #include "GlobalPrefs.h"
@@ -23,6 +27,7 @@
 #include "ProgressUpdateUI.h"
 #include "TextSelection.h"
 #include "TextSearch.h"
+#include "Translations.h"
 
 static int checks;
 static void Check(bool passed, int line) {
@@ -45,7 +50,39 @@ static void TestReaderAssets() {
         raw.Free();
     };
     checkResource(402, "../gfx/HarmonyOS_Sans_SC_Medium.ttf");
-    checkResource(2, "../translations/translations-good.txt");
+    // Check each compressed column against the original translation table.
+    LoadedDataResource table{};
+    lzma::SimpleArchive archive{};
+    CHECK(LockDataResource(2, &table) && lzma::ParseSimpleArchive(table.data, table.dataSize, &archive));
+    auto source = file::ReadFile("../translations/translations-good.txt");
+    CHECK(!source.empty() && archive.filesCount == trans::GetLangsCount());
+    StrVec lines;
+    Split(&lines, (const char*)source.data(), "\n", true);
+    source.Free();
+    for (int i = 0; i < archive.filesCount; ++i) {
+        auto code = trans::GetLangCodeByIdx(i);
+        ScopedMem<u8> column(lzma::GetFileDataByName(&archive, code, nullptr));
+        CHECK(column.Get());
+        const char* prefix = i == 0 ? ":" : str::JoinTemp(code, ":");
+        str::Str expected;
+        int row = -1;
+        for (int j = 2; j < lines.Size(); ++j) {
+            char* line = lines[j];
+            if (*line == ':' && ++row > 0) expected.Append("\n");
+            if (str::StartsWith(line, prefix)) {
+                line += str::Len(prefix);
+                expected.Append(line, (int)strcspn(line, "\r"));
+            }
+        }
+        CHECK(str::Eq((const char*)column.Get(), expected.Get()));
+        trans::SetCurrentLangByCode(code);
+        CHECK(str::Eq(trans::GetCurrentLangCode(), code));
+    }
+    trans::SetCurrentLangByCode("cn");
+    CHECK(str::Eq(_TRA("Cancel"), "取消"));
+    trans::SetCurrentLangByCode("en");
+    CHECK(str::Eq(_TRA("Cancel"), "Cancel"));
+    trans::Destroy();
     checkResource(404, "../COPYING");
     LoadedDataResource packed{};
     CHECK(LockDataResource(402, &packed));
@@ -336,6 +373,70 @@ static void TestReadingLayout() {
     gGlobalPrefs = original;
 }
 
+static void TestSearchCache() {
+    // Share the content stream to keep the test document small. Each page
+    // has independent text, glyph boxes and MuPDF page ownership.
+    constexpr int count = 64;
+    constexpr int objects = count + 5;
+    int offsets[objects]{};
+    str::Str pdf("%PDF-1.4\n");
+    auto begin = [&](int id) {
+        offsets[id] = pdf.Size();
+        pdf.AppendFmt("%d 0 obj\n", id);
+    };
+    begin(1);
+    pdf.Append("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    begin(2);
+    pdf.AppendFmt("<< /Type /Pages /Count %d /Kids [", count);
+    for (int i = 5; i < objects; i++) pdf.AppendFmt("%d 0 R ", i);
+    pdf.Append("] /MediaBox [0 0 200 100] /Resources << /Font << /F1 3 0 R >> >> >>\nendobj\n");
+    begin(3);
+    pdf.Append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+    begin(4);
+    const char content[] = "BT /F1 12 Tf 20 50 Td (Alpha Beta) Tj ET\n";
+    pdf.AppendFmt("<< /Length %d >>\nstream\n%sendstream\nendobj\n", (int)sizeof(content) - 1, content);
+    for (int i = 5; i < objects; i++) {
+        begin(i);
+        pdf.Append("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n");
+    }
+    int xref = pdf.Size();
+    pdf.AppendFmt("xref\n0 %d\n0000000000 65535 f \n", objects);
+    for (int i = 1; i < objects; i++) pdf.AppendFmt("%010d 00000 n \n", offsets[i]);
+    pdf.AppendFmt("trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", objects, xref);
+    auto engine = CreateEngineMupdfFromData(pdf.AsByteSlice(), "search.pdf", nullptr);
+    CHECK(engine && engine->PageCount() == count);
+    defer { SafeEngineRelease(&engine); };
+    DocumentTextCache cache(engine);
+    TextSearch search(engine, &cache);
+    CHECK(!search.FindFirst(1, L"absent"));
+    Vec<Annotation*> annotations;
+    EngineMupdfGetAnnotations(engine, annotations);
+    CHECK(annotations.empty());
+    CHECK(!str::IsEmpty(engine->GetPropertyTemp(kPropFontList)));
+    auto mupdf = AsEngineMupdf(engine);
+    int withCoords = 0;
+    for (int i = 0; i < count; i++) {
+        CHECK(!mupdf->pages[i].info && !cache.HasTextForPage(i + 1));
+        CHECK(str::StartsWith(cache.pagesText[i].text, L"Alpha Beta"));
+        if (cache.pagesText[i].coords) ++withCoords;
+    }
+    CHECK(withCoords <= 2);
+    auto first = cache.GetSearchText(1);
+    CHECK(search.FindFirst(1, L"Beta Alpha") && search.startPage == 1 && search.endPage == 2);
+    CHECK(cache.HasTextForPage(1) && cache.HasTextForPage(2));
+    CHECK(cache.GetTextForPage(1) == first);
+    CHECK(search.FindNext() && search.startPage == 2 && search.endPage == 3);
+    search.SetDirection(TextSearch::Direction::Backward);
+    CHECK(search.FindNext() && search.startPage == 1 && search.endPage == 2);
+
+    DocumentTextCache fresh(engine);
+    fresh.GetSearchText(1);
+    auto boxes = fresh.pagesText[0].coords;
+    fresh.GetTextForPage(1); // renderer prefetch
+    for (int page = 2; page <= count; ++page) fresh.GetSearchText(page);
+    CHECK(boxes && boxes == fresh.pagesText[0].coords && fresh.HasTextForPage(1));
+}
+
 static void TestSearch(EngineBase* engine) {
     DocumentTextCache cache(engine);
     int len = -1;
@@ -395,8 +496,45 @@ static void TestCache(DisplayModel& dm) {
     cache.cache[0]->outOfDate = true;
     CHECK(cache.Add(req, nullptr));
     CHECK(cache.cacheCount == MAX_BITMAPS_CACHED);
+    auto engine = CreateEngineMupdfFromData(ByteSlice(sample), "hidden.pdf", nullptr);
+    CHECK(engine);
+    DisplayModel other(engine, nullptr);
+    other.SetInitialViewSettings(DisplayMode::Continuous, 1, Size(600, 800), 96);
+    req.dm = &other;
+    CHECK(cache.Add(req, nullptr) && cache.cacheCount == MAX_BITMAPS_CACHED);
+    cache.FreeForDisplayModel(&other);
     cache.FreeForDisplayModel(&dm);
     CHECK(cache.cacheCount == 0);
+
+    // Count scanlines at the real bit depth. Under pressure discard the
+    // hidden tab first, even if it was the most recently added bitmap.
+    req.dm = &dm;
+    auto bitmap = [](int bits) { return new RenderedBitmap(CreateBitmap(32, 32, 1, bits, nullptr), Size(32, 32)); };
+    req.tile = TilePosition(1, 0, 0);
+    CHECK(cache.Add(req, bitmap(1)) && cache.cacheBytes == 128);
+    req.dm = &other;
+    CHECK(cache.Add(req, bitmap(32)) && cache.cacheBytes == 128 + 4096);
+    cache.SetTabVisible(&other, false);
+    cache.maxCacheBytes = 128 + 4096;
+    req.dm = &dm;
+    req.tile = TilePosition(1, 0, 1);
+    CHECK(cache.Add(req, bitmap(32)) && !cache.Exists(&other, 1, 0));
+    CHECK(cache.cacheCount == 2 && cache.cacheBytes == cache.maxCacheBytes);
+
+    cache.SetTabVisible(&dm, false);
+    cache.SetTabVisible(&dm, true);
+    CHECK(cache.TrimHiddenTabs() == INFINITE && cache.cacheCount == 2);
+    pinned = cache.Find(&dm, 1, 0, 1.f, &req.tile);
+    CHECK(pinned);
+    cache.SetTabVisible(&dm, false);
+    {
+        ScopedCritSec guard(&cache.cacheAccess);
+        dm.bitmapCacheExpiry = 1; // simulate the timeout without waiting
+        CHECK(cache.TrimHiddenTabs() == INFINITE && !cache.cacheCount && !cache.cacheBytes);
+        CHECK(pinned->refs == 1 && pinned->cacheIdx == -1 && pinned->bitmap->IsValid());
+    }
+    cache.ReleaseEntry(pinned);
+    cache.SetTabVisible(&dm, true);
 }
 
 struct Result {
@@ -620,6 +758,21 @@ static void TestPdfRasterizer() {
         "startxref\n"
         "316\n"
         "%%EOF\n";
+    // A landscape shelf preview must retain both edges, release the file
+    // immediately, and fall back cleanly if the original disappears.
+    WCHAR folder[MAX_PATH]{}, fileName[MAX_PATH]{};
+    auto size = GetTempPathW(MAX_PATH, folder);
+    CHECK(size && size < MAX_PATH && GetTempFileNameW(folder, L"MoC", 0, fileName));
+    AutoFreeStr path(strconv::WStrToUtf8(fileName));
+    CHECK(file::WriteFile(path, ByteSlice(pdf)));
+    auto cover = LoadShelfCover(path, 200);
+    CHECK(DeleteFileW(fileName));
+    CHECK(cover && cover->GetWidth() == 200 && cover->GetHeight() == 160);
+    Gdiplus::Color left, right;
+    CHECK(cover->GetPixel(1, 80, &left) == Gdiplus::Ok && left.GetValue() == 0xffff0000);
+    CHECK(cover->GetPixel(198, 80, &right) == Gdiplus::Ok && right.GetValue() == 0xff0000ff);
+    delete cover;
+    CHECK(!LoadShelfCover(path, 200));
     auto engine = CreateEngineMupdfFromData(ByteSlice(pdf), "colors.pdf", nullptr);
     CHECK(engine && engine->PageCount() == 1);
     CHECK(SetPdfiumRendering(true));
@@ -660,6 +813,7 @@ static void TestPdfRasterizer() {
 
 int main() {
     ScopedCom com;
+    ScopedGdiPlus gdiplus;
     GlobalPrefs prefs{};
     prefs.annotations.textIconType = (char*)"Note";
     gGlobalPrefs = &prefs;
@@ -672,6 +826,7 @@ int main() {
     TestCancellation();
     TestSaveCopies();
     TestEraser();
+    TestSearchCache();
     auto engine = CreateEngineMupdfFromData(ByteSlice(sample), "sample.pdf", nullptr);
     CHECK(engine && engine->PageCount() == 1);
     TestSearch(engine);

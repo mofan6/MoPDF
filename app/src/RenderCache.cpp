@@ -21,25 +21,20 @@
 
 #pragma warning(disable : 28159) // silence /analyze: Consider using 'GetTickCount64' instead of 'GetTickCount'
 
-// TODO: remove this and always conserve memory?
-/* Define if you want to conserve memory by always freeing cached bitmaps
-   for pages not visible. Disabling this might lead to pages not rendering
-   due to insufficient (GDI) memory. */
-#define CONSERVE_MEMORY
-
-#if defined(CONSERVE_MEMORY)
 bool gConserveMemory = true;
-#else
-bool gConserveMemory = false;
-#endif
 
 static DWORD WINAPI RenderCacheThread(LPVOID data);
 
 bool gShowTileLayout = false;
 
 RenderCache::RenderCache() : maxTileSize({GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)}) {
-    // enable when debugging RenderCache logic
-    // gEnableDbgLog = true;
+    // Six screens of BGRA, with lower ceilings on small machines and x86.
+    constexpr i64 mib = 1024 * 1024;
+    i64 limit = (sizeof(void*) == 4 ? 80 : 128) * mib;
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    if (GlobalMemoryStatusEx(&memory)) limit = std::min(limit, i64(memory.ullTotalPhys / 64));
+    maxCacheBytes = std::max(48 * mib, std::min(limit, i64(maxTileSize.dx) * maxTileSize.dy * 4 * 6));
 
     isRemoteSession = GetSystemMetrics(SM_REMOTESESSION);
     textColor = WIN_COL_BLACK;
@@ -117,38 +112,75 @@ void RenderCache::RemoveEntry(BitmapCacheEntry* entry) {
         cache[idx]->cacheIdx = idx;
     }
     cache[last] = nullptr;
+    cacheBytes -= entry->bytes;
     entry->cacheIdx = -1;
     ReleaseEntry(entry);
 }
 
-static bool FreeIfFull(RenderCache* rc, const PageRenderRequest& req) {
-    int n = rc->cacheCount;
-    if (n < MAX_BITMAPS_CACHED) {
-        return true;
+void RenderCache::SetTabVisible(DisplayModel* dm, bool visible) {
+    if (!dm) return;
+    ScopedCritSec request(&requestAccess);
+    ScopedCritSec scope(&cacheAccess);
+    // Keep a warm tab for quick switches. Thumbnail callbacks are independent.
+    dm->bitmapCacheExpiry = visible ? 0 : GetTickCount64() + 30000;
+    if (!visible) {
+        if (curReq && curReq->dm == dm && !curReq->renderCb) cancellation.Abort();
+        if (startRendering) SetEvent(startRendering);
     }
+}
 
-    DisplayModel* dm = req.dm;
-    // free an invisible page of the same DisplayModel ...
-    for (int i = 0; i < n; i++) {
-        auto entry = rc->cache[i];
-        if (entry->dm == dm && !dm->PageVisibleNearby(entry->pageNo)) {
-            rc->RemoveEntry(entry);
-            return true;
-        }
+// Called on the worker when idle. Sleep until the next expiry or render request.
+DWORD RenderCache::TrimHiddenTabs() {
+    ScopedCritSec scope(&cacheAccess);
+    auto now = GetTickCount64();
+    DWORD next = INFINITE;
+    for (int i = cacheCount - 1; i >= 0; --i) {
+        auto entry = cache[i];
+        auto expiry = entry->dm->bitmapCacheExpiry;
+        if (!expiry) continue;
+        if (expiry <= now) RemoveEntry(entry);
+        else next = std::min(next, DWORD(expiry - now));
     }
+    return next;
+}
 
-    // ... or just the oldest cached page
-    for (int i = 0; i < n; i++) {
-        auto entry = rc->cache[i];
-        if (entry->dm != dm || entry->outOfDate) {
-            rc->RemoveEntry(entry);
-            return true;
+static i64 BitmapBytes(RenderedBitmap* bmp) {
+    if (!bmp || !bmp->GetBitmap()) return 0;
+    BITMAP bm{};
+    if (!GetObjectW(bmp->GetBitmap(), sizeof(bm), &bm)) return BlittableBitmapByteSize(bmp);
+    return i64(bm.bmWidthBytes) * bm.bmHeight * bm.bmPlanes;
+}
+
+// Prefer the longest hidden tab. The byte limit is soft for visible pages
+// and their immediate neighbors, to avoid re-rendering them as we scroll.
+static bool MakeRoom(RenderCache* rc, DisplayModel* dm, i64 bytes) {
+    while (rc->cacheCount >= MAX_BITMAPS_CACHED || rc->cacheBytes + bytes > rc->maxCacheBytes) {
+        BitmapCacheEntry* oldestHidden = nullptr;
+        BitmapCacheEntry* stale = nullptr;
+        BitmapCacheEntry* otherWindow = nullptr;
+        for (int i = 0; i < rc->cacheCount; ++i) {
+            auto entry = rc->cache[i];
+            auto expiry = entry->dm->bitmapCacheExpiry;
+            if (expiry && (!oldestHidden || expiry < oldestHidden->dm->bitmapCacheExpiry)) {
+                oldestHidden = entry;
+            } else if (!stale && (entry->outOfDate || (entry->dm == dm && !dm->PageVisibleNearby(entry->pageNo)))) {
+                stale = entry;
+            } else if (entry->dm != dm && rc->cacheCount >= MAX_BITMAPS_CACHED &&
+                       (!otherWindow || !entry->dm->PageVisible(entry->pageNo))) {
+                // Don't starve a new foreground window at the hard slot limit.
+                otherWindow = entry;
+            }
         }
+        auto victim = oldestHidden ? oldestHidden : stale;
+        if (!victim) victim = otherWindow;
+        if (!victim) return rc->cacheCount < MAX_BITMAPS_CACHED;
+        rc->RemoveEntry(victim);
     }
-    return false;
+    return true;
 }
 
 bool RenderCache::Add(PageRenderRequest& req, RenderedBitmap* bmp) {
+    i64 bytes = BitmapBytes(bmp);
     ScopedCritSec request(&requestAccess);
     if (cancellation.IsAborted()) {
         delete bmp;
@@ -160,13 +192,15 @@ bool RenderCache::Add(PageRenderRequest& req, RenderedBitmap* bmp) {
     /* It's possible there still is a cached bitmap with different zoom/rotation */
     FreePage(req.dm, req.pageNo, &req.tile);
 
-    if (!FreeIfFull(this, req)) {
+    if (!MakeRoom(this, req.dm, bytes)) {
         delete bmp;
         return false;
     }
 
     // Copy the PageRenderRequest as it will be reused
     auto entry = new BitmapCacheEntry(req.dm, req.pageNo, NormalizeRotation(req.rotation), req.zoom, req.tile, bmp);
+    entry->bytes = bytes;
+    cacheBytes += bytes;
     entry->cacheIdx = cacheCount;
     cache[cacheCount] = entry;
     cacheCount++;
@@ -273,6 +307,7 @@ void RenderCache::FreeNotVisible() {
     // must go from end becaues freeing changes the cache
     for (int i = cacheCount - 1; i >= 0; i--) {
         BitmapCacheEntry* entry = cache[i];
+        if (entry->dm->bitmapCacheExpiry) continue; // handled by TrimHiddenTabs
         // all invisible pages resp. page tiles
         bool shouldFree = !entry->dm->PageVisibleNearby(entry->pageNo);
         if (!shouldFree && entry->tile.res > 1) {
@@ -563,6 +598,10 @@ bool RenderCache::GetNextRequest(PageRenderRequest* req) {
     ReportIf(requestCount > MAX_PAGE_REQUESTS);
     requestCount--;
     *req = requests[requestCount];
+    if (!req->renderCb) {
+        ScopedCritSec scopeCache(&cacheAccess);
+        if (req->dm->bitmapCacheExpiry) return false;
+    }
     curReq = req;
     ReportIf(requestCount < 0);
 
@@ -629,7 +668,7 @@ static DWORD WINAPI RenderCacheThread(LPVOID data) {
             break;
         }
         if (idle) {
-            DWORD waitResult = WaitForSingleObject(cache->startRendering, INFINITE);
+            DWORD waitResult = WaitForSingleObject(cache->startRendering, cache->TrimHiddenTabs());
             if (AtomicBoolGet(&cache->shouldExit)) {
                 break;
             }
@@ -882,13 +921,5 @@ int RenderCache::Paint(HDC hdc, Rect bounds, DisplayModel* dm, int pageNo, PageI
 
 void RenderCache::LogCacheSize() {
     ScopedCritSec scope(&cacheAccess);
-    i64 size = 0;
-    for (int i = 0; i < cacheCount; i++) {
-        BitmapCacheEntry* e = cache[i];
-        if (e->bitmap) {
-            i64 bs = BlittableBitmapByteSize(e->bitmap);
-            size += bs;
-        }
-    }
-    logValueSize("bitmapCache", size);
+    logValueSize("bitmapCache", cacheBytes);
 }

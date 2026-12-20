@@ -69,6 +69,7 @@ void DeleteThumbnailForFile(const char* filePath) {
 }
 
 RenderedBitmap* LoadThumbnail(FileState* fs) {
+    fs->thumbnailRequest = 0;
     if (fs->thumbnail) {
         return fs->thumbnail;
     }
@@ -84,6 +85,7 @@ RenderedBitmap* LoadThumbnail(FileState* fs) {
     }
 
     fs->thumbnail = bmp;
+    RefreshHomeThumbnail(fs->filePath);
     return fs->thumbnail;
 }
 
@@ -116,8 +118,10 @@ void SetThumbnail(FileState* fs, RenderedBitmap* bmp) {
         return;
     }
     delete fs->thumbnail;
+    fs->thumbnailRequest = 0;
     fs->thumbnail = bmp;
     SaveThumbnail(fs);
+    RefreshHomeThumbnail(fs->filePath);
 }
 
 void SaveThumbnail(FileState* fs) {
@@ -146,6 +150,7 @@ void SaveThumbnail(FileState* fs) {
 }
 
 void RemoveThumbnail(FileState* fs) {
+    fs->thumbnailRequest = 0;
     if (!HasThumbnail(fs)) {
         return;
     }

@@ -43,6 +43,85 @@ static void folderIcon(G& g, float x, float y) {
     box(g, x, y+17, 42, 23, 5, ink(blend(c.sky, c.button, 83)));
     box(g, x+7, y+24, 13, 2.5f, 1, ink(0xffffff, 210));
 }
+
+// Work in physical pixels so that the preview stays crisp at fractional DPI.
+// Keep the page proportions intact, including landscape manuals and spreads.
+static void paintCover(G& g, const Rect& r, float dpi, Cover* slot, gp::Bitmap* icon = nullptr) {
+    const auto& c = colors();
+    auto state = g.Save();
+    g.ResetTransform();
+    float l=(float)r.x, t=(float)r.y, w=(float)r.dx, h=(float)r.dy;
+    float cx=l+w/2, cy=t+h/2;
+    auto ground = blend(c.tile,c.accent,(schemeIndex()&1)?24:17);
+    gp::SolidBrush clear(ink(c.tile));
+    g.FillRectangle(&clear,r.x,r.y,r.dx,r.dy);
+    box(g,l,t,w,h,10*dpi,ink(ground));
+    if (!slot) {
+        g.TranslateTransform(cx,cy);
+        float scale=std::min(1.45f*dpi,h/58);
+        g.ScaleTransform(scale,scale);
+        folderIcon(g,-21,-23);
+    } else if (auto image = slot->image.get()) {
+        int iw=image->GetWidth(), ih=image->GetHeight();
+        float scale=std::min((w-20*dpi)/iw,(h-17*dpi)/ih);
+        int dx=std::max(1,int(roundf(iw*scale))), dy=std::max(1,int(roundf(ih*scale)));
+        float a=std::clamp(slot->fade.val(),0.f,1.f);
+        int x=int(roundf(cx-dx*.5f)), y=int(roundf(cy-dy*.5f+(3*(1-a)-.7f)*dpi));
+        // Short, diffuse contact shadow. No colored overlay on the page.
+        for (int k=4; k>=1; --k) {
+            float d=k*dpi;
+            box(g,x-d,y-d*.48f,dx+d*2,dy+d*2,2*dpi+d,ink(0x181024,int(a*(k==1?22:8))));
+        }
+        box(g,x-.65f*dpi,y-.65f*dpi,dx+1.3f*dpi,dy+1.3f*dpi,2*dpi,ink(c.fg,int(35*a)));
+        gp::GraphicsPath clip;
+        shape(clip,(float)x,(float)y,(float)dx,(float)dy,1.6f*dpi);
+        g.SetClip(&clip,gp::CombineModeIntersect);
+        g.SetInterpolationMode(gp::InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(gp::PixelOffsetModeHalf);
+        gp::ImageAttributes attr;
+        attr.SetWrapMode(gp::WrapModeTileFlipXY);
+        if (a<1) {
+            gp::ColorMatrix opacity{};
+            opacity.m[0][0]=opacity.m[1][1]=opacity.m[2][2]=opacity.m[4][4]=1;
+            opacity.m[3][3]=a;
+            attr.SetColorMatrix(&opacity);
+        }
+        g.DrawImage(image,gp::Rect(x,y,dx,dy),0,0,iw,ih,gp::UnitPixel,&attr);
+    } else if (icon) {
+        int size=(int)roundf(std::min(52*dpi,h*.7f));
+        g.SetInterpolationMode(gp::InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(gp::PixelOffsetModeHalf);
+        g.DrawImage(icon,int(roundf(cx-size*.5f)),int(roundf(cy-size*.5f)),size,size);
+    } else {
+        float ph=h*.79f, pw=ph*.70f;
+        box(g,cx-pw/2,cy-ph/2,pw,ph,3*dpi,ink(c.tile,176),ink(c.accent,30));
+        box(g,cx-pw*.29f,cy-ph*.25f,pw*.58f,2*dpi,dpi,ink(c.accent,46));
+        box(g,cx-pw*.18f,cy-ph*.14f,pw*.36f,2*dpi,dpi,ink(c.accent,35));
+    }
+    g.Restore(state);
+}
+
+// Reuse the same clock and hover compositing as the group rail. The buffer
+// gets only the changing cover rectangles, never a relayout on each frame.
+static bool tickCovers(MainWindow* win, HDC out) {
+    auto& v = *win->shelf;
+    bool more=false;
+    for (auto& slot : v.covers) {
+        if (!slot || !slot->image || (slot->fade.to && !slot->fade.start) ||
+            slot->link<0 || slot->link>=win->staticLinks.Size()) continue;
+        if (!out) return animate(win->hwndCanvas,0x4d51);
+        if (GetUpdateRect(win->hwndCanvas,nullptr,FALSE)) return true;
+        slot->fade.move(1);
+        if (!slot->fade.running()) slot->fade.move(1,true);
+        else more=true;
+        G g(win->buffer->hdcBuffer);
+        g.SetPageUnit(gp::UnitPixel);
+        g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
+        paintCover(g,slot->area,v.rail.dpi,slot.get());
+        win->staticLinks.At(slot->link)->dirty=true;
+    }
+    return more;
+}
 // Advance all layers together. The canvas buffer always contains the final
 // composite (including hover), so restoring the previous hover never erases
 // the marker or flashes the unselected state.
@@ -248,6 +327,7 @@ static void paint(MainWindow* win, G& g, float W, float H, float dpi, Link link)
     text(g,heading.c_str(),labelX,top,sortLeft-labelX-(v.inFolder()?46:9),34,16,main,true);
     float gridY = top+49, gridH = bottom-gridY;
     if (v.rows.empty()) {
+        v.covers.clear();
         v.page() = 0;
         anchors.cards.Append(Rect((int)roundf(body*dpi),(int)roundf(gridY*dpi),
                                   (int)roundf(available*dpi),(int)roundf(gridH*dpi)));
@@ -269,38 +349,62 @@ static void paint(MainWindow* win, G& g, float W, float H, float dpi, Link link)
     }
 
     float gap = narrow ? 10.f : 14.f;
-    int cols = std::max(1,(int)((available+gap)/(172+gap)));
-    int rows = std::max(1,(int)((gridH+gap)/(118+gap)));
+    int cols = std::max(1,(int)((available+gap)/(158+gap)));
+    float minCard = H < 515 ? 142.f : 173.f;
+    int rows = std::max(1,(int)((gridH+gap)/(minCard+gap)));
     bool paged = (int)v.rows.size() > cols*rows;
-    if (paged) rows = std::max(1,(int)((gridH+gap-42)/(118+gap)));
+    if (paged) rows = std::max(1,(int)((gridH+gap-42)/(minCard+gap)));
     int capacity = rows*cols;
     v.pages = ((int)v.rows.size()+capacity-1)/capacity;
     v.page() = std::clamp(v.page(),0,v.pages-1);
     float w = (available-(cols-1)*gap)/cols;
-    float h = std::min(143.f,(gridH-(paged?42:0)-(rows-1)*gap)/rows);
-    for (int j=0; j<capacity; ++j) {
+    float h = std::min(226.f,(gridH-(paged?42:0)-(rows-1)*gap)/rows);
+    int visible = std::min(capacity,(int)v.rows.size()-v.page()*capacity);
+    // Preserve previews and in-flight work when a sort, group change or
+    // insertion moves a book. Release anything no longer on this page.
+    auto previous=std::move(v.covers);
+    v.covers.resize(visible);
+    for (int j=0; j<visible; ++j) {
         int i = v.page()*capacity+j;
-        if (i >= (int)v.rows.size()) break;
         const auto& item = v.rows[i];
         float l = body+(j%cols)*(w+gap), t = gridY+(j/cols)*(h+gap);
         box(g,l,t+2,w,h,14,ink(c.fg,6));
         box(g,l,t,w,h,14,tile,edge);
-        icon(More,i,l+w-39,t+8,0xe712,local("More options","更多操作"));
+        icon(More,i,l+w-38,t+h-44,0xe712,local("More options","更多操作"));
+        int index=win->staticLinks.Size();
         anchors.cards.Append(hit(Open,i,l,t,w,h,14,item.path.c_str())->rect);
-        float iconTop = t+(h-48-44)/2;
-        if (item.folder()) folderIcon(g,l+17,iconTop);
-        else {
-            int pixels = (int)roundf(46*dpi);
-            if (auto image = v.icons.get(item.format,pixels)) {
-                auto s = g.Save();
-                g.ResetTransform();
-                g.SetInterpolationMode(gp::InterpolationModeHighQualityBicubic);
-                g.SetPixelOffsetMode(gp::PixelOffsetModeHalf);
-                g.DrawImage(image,(int)roundf((l+14)*dpi),(int)roundf((iconTop-1)*dpi),pixels,pixels);
-                g.Restore(s);
-            } else symbol(g,0xe8a5,l+36,iconTop+22,30,accent);
+        auto& slot=v.covers[j];
+        Rect stage(int(roundf((l+6)*dpi)),int(roundf((t+6)*dpi)),int(roundf((w-12)*dpi)),int(roundf((h-64)*dpi)));
+        gp::Bitmap* fallback=nullptr;
+        if (!item.folder()) {
+            if (j<(int)previous.size() && previous[j] && previous[j]->path==item.path) {
+                slot=std::move(previous[j]);
+            } else {
+                for (auto& book : previous) {
+                    if (book && book->path==item.path) {
+                        slot=std::move(book);
+                        break;
+                    }
+                }
+            }
+            if (!slot) {
+                slot=std::make_shared<Cover>();
+                slot->path=item.path;
+            }
+            slot->area=stage;
+            slot->link=index;
+            if (slot->ready && !slot->image) fallback=v.icons.get(item.format,(int)roundf(52*dpi));
         }
-        text(g,item.name.c_str(),l+16,t+h-57,w-32,24,14,main,true);
+        paintCover(g,stage,dpi,slot.get(),fallback);
+        wstring name=item.name;
+        size_t dot=name.rfind(L'.');
+        wstring format;
+        if (!item.folder() && dot!=wstring::npos && dot>0) {
+            format=name.substr(dot+1);
+            CharUpperBuffW(format.data(),(DWORD)format.size());
+            name.resize(dot);
+        }
+        text(g,name.c_str(),l+13,t+h-55,w-52,25,14,main,true);
         const wchar_t* detail = nullptr;
         if (!v.inFolder() && !item.group.empty()) detail = ToWStrTemp(item.group.c_str());
         else if (item.folder()) detail = ui("Folder","文件夹");
@@ -309,8 +413,16 @@ static void paint(MainWindow* win, G& g, float W, float H, float dpi, Link link)
             auto leaf = path::GetBaseNameTemp(parent);
             detail = ToWStrTemp(*leaf ? leaf : parent);
         }
-        text(g,detail,l+16,t+h-32,w-32,20,12,dim);
+        float moreX=l+13;
+        if (!format.empty()) {
+            float tagW=std::max(31.f,format.size()*7.4f+11);
+            box(g,moreX,t+h-26,tagW,16,4,ink(c.accent,24));
+            text(g,format.c_str(),moreX,t+h-26,tagW,16,10,accent,true,true,true);
+            moreX+=tagW+7;
+        }
+        text(g,detail,moreX,t+h-29,l+w-40-moreX,21,12,dim);
     }
+    queueCovers(win);
     pager(false,body+available/2,bottom-30,v.page(),v.pages);
 }
 } // namespace Mo::Shelf

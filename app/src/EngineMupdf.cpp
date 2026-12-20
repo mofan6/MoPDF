@@ -1743,7 +1743,11 @@ EngineMupdf::~EngineMupdf() {
 
     ReleaseAllPerThreadContexts(this);
     auto ctx = _ctx;
-    for (FzPageInfo* pi : pages) {
+    for (const auto& slot : pages) {
+        FzPageInfo* pi = slot.info;
+        if (!pi) {
+            continue;
+        }
         DeleteVecMembers(pi->links);
         DeleteVecMembers(pi->autoLinks);
         DeleteVecMembers(pi->comments);
@@ -1754,6 +1758,7 @@ EngineMupdf::~EngineMupdf() {
         if (pi->page) {
             fz_drop_page(ctx, pi->page);
         }
+        delete pi;
     }
 
     fz_drop_outline(ctx, outline);
@@ -1773,7 +1778,6 @@ EngineMupdf::~EngineMupdf() {
 
     delete pageLabels;
     delete tocTree;
-    DeleteVecMembers(pages);
 
     for (size_t i = 0; i < dimof(mutexes); i++) {
         DeleteCriticalSection(&mutexes[i]);
@@ -2320,9 +2324,7 @@ static void FinishNonPDFLoading(EngineMupdf* e) {
             mbox.x1 = 612;
             mbox.y1 = 792;
         }
-        FzPageInfo* pageInfo = e->pages.at(i);
-        pageInfo->mediabox = ToRectF(mbox);
-        pageInfo->pageNo = i + 1;
+        e->pages.at(i).mediabox = ToRectF(mbox);
     }
 
     fz_try(ctx) {
@@ -2352,7 +2354,7 @@ bool EngineMupdf::FinishLoading() {
         fz_report_error(ctx);
         pageCount = 0;
     }
-    if (pageCount == 0) {
+    if (pageCount <= 0) {
         fz_warn(ctx, "document has no pages");
         return false;
     }
@@ -2361,9 +2363,8 @@ bool EngineMupdf::FinishLoading() {
     allowsPrinting = fz_has_permission(ctx, _doc, FZ_PERMISSION_PRINT);
     allowsCopyingText = fz_has_permission(ctx, _doc, FZ_PERMISSION_COPY);
 
-    for (int i = 0; i < pageCount; i++) {
-        auto pi = new FzPageInfo();
-        pages.Append(pi);
+    if (!pages.SetSize(pageCount)) {
+        return false;
     }
     if (!pdfdoc) {
         FinishNonPDFLoading(this);
@@ -2395,9 +2396,7 @@ bool EngineMupdf::FinishLoading() {
             mbox.x1 = 612;
             mbox.y1 = 792;
         }
-        FzPageInfo* pageInfo = pages[pageNo];
-        pageInfo->mediabox = ToRectF(mbox);
-        pageInfo->pageNo = pageNo + 1;
+        pages[pageNo].mediabox = ToRectF(mbox);
     }
 
     fz_try(ctx) {
@@ -2677,8 +2676,11 @@ IPageDestination* EngineMupdf::GetNamedDest(const char* name) {
 FzPageInfo* EngineMupdf::GetFzPageInfoFast(int pageNo) {
     ScopedCritSec scope(&pagesAccess);
     ReportIf(pageNo < 1 || pageNo > pageCount);
-    FzPageInfo* pageInfo = pages[pageNo - 1];
-    if (!pageInfo->page || !pageInfo->fullyLoaded) {
+    if (pageNo < 1 || pageNo > pageCount) {
+        return nullptr;
+    }
+    FzPageInfo* pageInfo = pages[pageNo - 1].info;
+    if (!pageInfo || !pageInfo->page || !pageInfo->fullyLoaded) {
         return nullptr;
     }
     return pageInfo;
@@ -2855,8 +2857,16 @@ FzPageInfo* EngineMupdf::GetFzPageInfo(int pageNo, bool loadQuick, fz_cookie* co
     ScopedCritSec scope(&pagesAccess);
 
     ReportIf(pageNo < 1 || pageNo > pageCount);
+    if (pageNo < 1 || pageNo > pageCount) {
+        return nullptr;
+    }
     int pageIdx = pageNo - 1;
-    FzPageInfo* pageInfo = pages[pageIdx];
+    auto& slot = pages[pageIdx];
+    if (!slot.info) {
+        slot.info = new FzPageInfo();
+        slot.info->pageNo = pageNo;
+    }
+    FzPageInfo* pageInfo = slot.info;
 
     ScopedCritSec ctxScope(ctxAccess);
     if (!pageInfo->page) {
@@ -2933,8 +2943,7 @@ FzPageInfo* EngineMupdf::GetFzPageInfo(int pageNo, bool loadQuick, fz_cookie* co
 RectF EngineMupdf::PageMediabox(int pageNo) {
     ReportIf(pageNo < 1 || pageNo > pageCount);
     if (pageNo < 1 || pageNo > pageCount) return {};
-    FzPageInfo* pi = pages[pageNo - 1];
-    return pi->mediabox;
+    return pages[pageNo - 1].mediabox;
 }
 
 RectF EngineMupdf::PageContentBox(int pageNo, RenderTarget target) {
@@ -2960,7 +2969,7 @@ RectF EngineMupdf::PageContentBox(int pageNo, RenderTarget target) {
     fz_var(dev);
     fz_var(list);
 
-    RectF mediabox = pageInfo->mediabox;
+    RectF mediabox = PageMediabox(pageNo);
 
     fz_try(ctx) {
         list = fz_new_display_list_from_page(ctx, pageInfo->page);
@@ -3049,7 +3058,6 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
     if (pageRect) {
         pRect = ToFzRect(*pageRect);
     } else {
-        // TODO(port): use pageInfo->mediabox?
         pRect = fz_bound_page(ctx, page);
     }
     fz_matrix ctm = viewctm(page, zoom, rotation);
@@ -3264,16 +3272,19 @@ RenderedBitmap* EngineMupdf::GetPageImage(int pageNo, RectF rect, int imageIdx) 
     auto ctx = Ctx();
 
     FzPageInfo* pageInfo = GetFzPageInfo(pageNo, false);
-    if (!pageInfo->page) {
+    if (!pageInfo || !pageInfo->page) {
         return nullptr;
     }
     const auto& images = pageInfo->images;
-    bool outOfBounds = imageIdx >= images.Size();
+    bool outOfBounds = imageIdx < 0 || imageIdx >= images.Size();
+    ReportIf(outOfBounds);
+    if (outOfBounds) {
+        return nullptr;
+    }
     fz_rect imgRect = images.at(imageIdx)->rect;
     bool badRect = ToRectF(imgRect) != rect;
-    ReportIf(outOfBounds);
     ReportIf(badRect);
-    if (outOfBounds || badRect) {
+    if (badRect) {
         return nullptr;
     }
 
@@ -3306,21 +3317,26 @@ RenderedBitmap* EngineMupdf::GetPageImage(int pageNo, RectF rect, int imageIdx) 
     return bmp;
 }
 
-PageText EngineMupdf::ExtractPageText(int pageNo) {
-    auto ctx = Ctx();
-
-    FzPageInfo* pageInfo = GetFzPageInfo(pageNo, true);
-    if (!pageInfo) {
-        return {};
-    }
-
-    ScopedCritSec scope(ctxAccess);
-
+static PageText ExtractFzPageText(EngineMupdf* e, int pageNo, fz_page* cached) {
+    auto ctx = e->Ctx();
+    ScopedCritSec scope(e->ctxAccess);
+    fz_page* temporary = nullptr;
     fz_stext_page* stext = nullptr;
+    fz_var(temporary);
     fz_var(stext);
     fz_stext_options opts{};
     fz_try(ctx) {
-        stext = fz_new_stext_page_from_page(ctx, pageInfo->page, &opts);
+        if (!cached) {
+            // MuPDF keeps a reference to an already open page, including any unsaved edits.
+            temporary = fz_load_page(ctx, e->_doc, pageNo - 1);
+        }
+        fz_page* page = cached ? cached : temporary;
+        if (page) {
+            stext = fz_new_stext_page_from_page(ctx, page, &opts);
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_page(ctx, temporary);
     }
     fz_catch(ctx) {
         fz_report_error(ctx);
@@ -3329,25 +3345,35 @@ PageText EngineMupdf::ExtractPageText(int pageNo) {
         return {};
     }
     PageText res;
-    // TODO: convert to return PageText
-    WCHAR* text = FzTextPageToStr(stext, &res.coords);
+    res.text = FzTextPageToStr(stext, &res.coords);
     fz_drop_stext_page(ctx, stext);
-    res.text = text;
-    res.len = (int)str::Len(text);
+    res.len = (int)str::Len(res.text);
     return res;
+}
+
+PageText EngineMupdf::ExtractPageText(int pageNo) {
+    auto pi = GetFzPageInfo(pageNo, true);
+    return pi ? ExtractFzPageText(this, pageNo, pi->page) : PageText{};
+}
+
+PageText EngineMupdf::ExtractSearchText(int pageNo) {
+    if (pageNo < 1 || pageNo > pageCount) {
+        return {};
+    }
+    return ExtractFzPageText(this, pageNo, nullptr);
 }
 
 static void pdf_extract_fonts(fz_context* ctx, pdf_obj* res, Vec<pdf_obj*>& fontList, Vec<pdf_obj*>& resList) {
     if (!res || pdf_mark_obj(ctx, res)) {
         return;
     }
-    resList.Append(res);
+    resList.Append(pdf_keep_obj(ctx, res));
 
     pdf_obj* fonts = pdf_dict_gets(ctx, res, "Font");
     for (int k = 0; k < pdf_dict_len(ctx, fonts); k++) {
         pdf_obj* font = pdf_resolve_indirect(ctx, pdf_dict_get_val(ctx, fonts, k));
         if (font && !fontList.Contains(font)) {
-            fontList.Append(font);
+            fontList.Append(pdf_keep_obj(ctx, font));
         }
     }
     // also extract fonts for all XObjects (recursively)
@@ -3359,50 +3385,48 @@ static void pdf_extract_fonts(fz_context* ctx, pdf_obj* res, Vec<pdf_obj*>& font
     }
 }
 
+static bool PageHasAnnotations(fz_context* ctx, pdf_obj* pageObj) {
+    return pdf_array_len(ctx, pdf_dict_get(ctx, pageObj, PDF_NAME(Annots))) > 0;
+}
+
 TempStr EngineMupdf::ExtractFontListTemp() {
     Vec<pdf_obj*> fontList;
     Vec<pdf_obj*> resList;
 
+    ScopedCritSec scope(ctxAccess);
     auto ctx = Ctx();
 
-    // collect all fonts from all page objects
-    int nPages = PageCount();
-    for (int i = 1; i <= nPages; i++) {
-        auto pageInfo = GetFzPageInfo(i, false);
-        if (!pageInfo) {
-            continue;
-        }
-        fz_page* fzpage = pageInfo->page;
-        if (!fzpage) {
-            continue;
-        }
-
-        ScopedCritSec scope(ctxAccess);
-        pdf_page* page = pdf_page_from_fz_page(ctx, fzpage);
+    // Only annotation appearances require a page handle. Avoid building all page caches
+    // or acquiring pagesAccess while GetPropertyTemp holds ctxAccess.
+    for (int i = 0; i < pageCount; i++) {
+        fz_page* fzpage = nullptr;
+        fz_var(fzpage);
         fz_try(ctx) {
-            pdf_obj* resources = pdf_page_resources(ctx, page);
+            pdf_obj* obj = pdf_lookup_page_obj(ctx, pdfdoc, i);
+            pdf_obj* resources = pdf_dict_get_inheritable(ctx, obj, PDF_NAME(Resources));
             pdf_extract_fonts(ctx, resources, fontList, resList);
-            pdf_annot* annot;
-            for (annot = pdf_first_annot(ctx, page); annot; annot = pdf_next_annot(ctx, annot)) {
-                pdf_obj* o = pdf_annot_ap(ctx, annot);
-                if (o) {
-                    // TODO(port): not sure this is the right thing
-                    resources = pdf_xobject_resources(ctx, o);
-                    pdf_extract_fonts(ctx, resources, fontList, resList);
+            if (PageHasAnnotations(ctx, obj)) {
+                fzpage = fz_load_page(ctx, _doc, i);
+                auto page = pdf_page_from_fz_page(ctx, fzpage);
+                for (auto annot = pdf_first_annot(ctx, page); annot; annot = pdf_next_annot(ctx, annot)) {
+                    if (auto ap = pdf_annot_ap(ctx, annot)) {
+                        resources = pdf_xobject_resources(ctx, ap);
+                        pdf_extract_fonts(ctx, resources, fontList, resList);
+                    }
                 }
             }
+        }
+        fz_always(ctx) {
+            fz_drop_page(ctx, fzpage);
         }
         fz_catch(ctx) {
             fz_report_error(ctx);
         }
     }
 
-    // start ctxAccess scope here so that we don't also have to
-    // ask for pagesAccess (as is required for GetFzPage)
-    ScopedCritSec scope(ctxAccess);
-
     for (pdf_obj* res : resList) {
         pdf_unmark_obj(ctx, res);
+        pdf_drop_obj(ctx, res);
     }
 
     StrVec fonts;
@@ -3489,6 +3513,9 @@ TempStr EngineMupdf::ExtractFontListTemp() {
         }
         char* fontName = info.LendData();
         AppendIfNotExists(&fonts, fontName);
+    }
+    for (pdf_obj* font : fontList) {
+        pdf_drop_obj(ctx, font);
     }
     if (fonts.Size() == 0) {
         return nullptr;
@@ -3898,7 +3925,21 @@ EngineBase* CreateEngineMupdfFromData(const ByteSlice& data, const char* nameHin
     return stream ? CreateEngineMupdfFromStream(stream, nameHint, pwdUI) : nullptr;
 }
 
-// it's fast because we only collect pointers from FzPageInfo
+// Read the annotation array before allocating a page cache for an unseen page.
+static bool MayHaveAnnotations(EngineMupdf* e, int pageIdx) {
+    ScopedCritSec scope(e->ctxAccess);
+    auto ctx = e->Ctx();
+    bool found = true;
+    fz_try(ctx) {
+        found = PageHasAnnotations(ctx, pdf_lookup_page_obj(ctx, e->pdfdoc, pageIdx));
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        found = true; // Fall back to loading the page if the fast check fails.
+    }
+    return found;
+}
+
 void EngineMupdfGetAnnotations(EngineBase* engine, Vec<Annotation*>& annotsOut) {
     annotsOut.Clear();
 
@@ -3908,7 +3949,10 @@ void EngineMupdfGetAnnotations(EngineBase* engine, Vec<Annotation*>& annotsOut) 
     }
     ScopedCritSec scope(&e->pagesAccess);
     for (int i = 1; i <= e->pageCount; i++) {
-        FzPageInfo* pi = e->GetFzPageInfo(i, false);
+        if (!e->pages[i - 1].info && !MayHaveAnnotations(e, i - 1)) {
+            continue;
+        }
+        FzPageInfo* pi = e->GetFzPageInfo(i, true);
         if (!pi) {
             continue;
         }
@@ -4040,6 +4084,9 @@ NO_INLINE void MarkNotificationAsModified(EngineMupdf* e, Annotation* annot, Ann
     }
     int pageNo = annot->pageNo;
     ReportIf(pageNo < 1 || pageNo > e->pageCount);
+    if (pageNo < 1 || pageNo > e->pageCount) {
+        return;
+    }
     if (e->changedMarkPages.empty() || e->changedMarkPages.Last() != pageNo)
         e->changedMarkPages.Append(pageNo);
     int pageIdx = pageNo - 1;
@@ -4052,7 +4099,11 @@ NO_INLINE void MarkNotificationAsModified(EngineMupdf* e, Annotation* annot, Ann
     // so on add /remove we update the list manually
     // on change we assume Annotation* lives inside EngineMupdf
     ScopedCritSec scope(&e->pagesAccess);
-    FzPageInfo* pageInfo = e->pages[pageIdx];
+    FzPageInfo* pageInfo = e->pages[pageIdx].info;
+    ReportIf(!pageInfo);
+    if (!pageInfo) {
+        return;
+    }
 
     if (change == AnnotationChange::Remove) {
         int sizeBefore = pageInfo->annotations.Size();

@@ -20,6 +20,7 @@
 #include "utils/ThreadUtil.h"
 #include "utils/UITask.h"
 #include "utils/WinUtil.h"
+#include "utils/ZipUtil.h"
 
 #include "MoPDFConfig.h"
 
@@ -45,6 +46,7 @@
 #include "Notifications.h"
 #include "MoPDF.h"
 #include "MainWindow.h"
+#include "HomePage.h"
 #include "WindowTab.h"
 #include "UpdateCheck.h"
 #include "resource.h"
@@ -500,6 +502,14 @@ static bool MaybeTranslateAccelerator(MSG& msg) {
     bool doAccels = ((msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) ||
                      (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST));
     if (!doAccels) return false;
+    // The document accelerators consume PageUp/Down, arrows, Home, End and
+    // Backspace before WM_KEYDOWN reaches the shelf. Leave editors alone.
+    if (msg.message == WM_KEYDOWN && msg.wParam != VK_ESCAPE) {
+        auto win = FindMainWindowByHwnd(msg.hwnd);
+        if (win && !win->isBeingClosed && (msg.hwnd == win->hwndFrame || msg.hwnd == win->hwndCanvas) &&
+            win->IsCurrentTabShelf() && !IsCtrlPressed() && !IsShiftPressed() && !IsAltPressed() &&
+            BookShelfKey(win, msg.wParam)) return true;
+    }
     HWND hwndAccel;
     HACCEL accels = FindAcceleratorsForHwnd(msg.hwnd, &hwndAccel);
     if (!accels) return false;
@@ -2021,6 +2031,25 @@ static void RunIFilterPipeServer(const char* pipeName) {
     logf("RunIFilterPipeServer: done, status=%d\n", status);
 }
 
+// Only decompress bytes off-thread. Register the face on the UI thread before
+// creating any window, including when a second instance needs its own window.
+struct StartupFace {
+    ByteSlice bytes;
+    HANDLE worker = nullptr;
+    void start() {
+        worker = CreateThread(nullptr, 0, [](void* out) -> DWORD {
+            *static_cast<ByteSlice*>(out) = LoadDataResource(402);
+            return 0;
+        }, &bytes, 0, nullptr);
+    }
+    void finish() {
+        if (!worker) return;
+        WaitForSingleObject(worker, INFINITE);
+        SafeCloseHandle(&worker);
+    }
+    ~StartupFace() { finish(); bytes.Free(); }
+};
+
 int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPSTR args, _In_ int) {
     RememberMainUIThreadId();
     int exitCode = 1; // by default it's error
@@ -2070,7 +2099,6 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPSTR ar
     ScopedOle ole;
     InitAllCommonControls();
     ScopedGdiPlus gdiPlus(true);
-    Mo::registerFace();
     mui::Initialize();
     uitask::Initialize();
 
@@ -2113,6 +2141,12 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPSTR ar
     if (flags.testPreviewPipePath) {
         RunTestPreviewPipe(flags.testPreviewPipePath);
         ::ExitProcess(0);
+    }
+
+    StartupFace startupFace;
+    if (!flags.dde && !flags.printerName && !flags.exitImmediately && !flags.install && !flags.uninstall &&
+        !flags.engineDump && !flags.testRenderPage && !FindWindowW(FRAME_CLASS_NAME, nullptr)) {
+        startupFace.start();
     }
 
     // do this before running installer etc. so that we have disk / net permissions
@@ -2271,8 +2305,6 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPSTR ar
     }
 #endif
 
-    DetectExternalViewers();
-
     gRenderCache = new RenderCache();
 
     // TODO: for reasons I don't understand, this must be called before LoadSettings()
@@ -2399,6 +2431,9 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPSTR ar
     }
 
 ContinueOpenWindow:
+    startupFace.finish();
+    Mo::registerFace(startupFace.bytes);
+    DetectExternalViewers();
     // keep this data alive until the end of program and ensure it's not
     // over-written by re-loading settings file while we're using it
     // and also to keep TabState forever for lazy loading of tabs
@@ -2416,14 +2451,6 @@ ContinueOpenWindow:
 
     showStartPage = !restoreSession && flags.fileNames.Size() == 0 && gGlobalPrefs->rememberOpenedFiles &&
                     gGlobalPrefs->showStartPage;
-
-    // ShGetFileInfoW triggers ASAN deep in Windows code so probably not my fault
-    if (showStartPage) {
-        // make the shell prepare the image list, so that it's ready when the first window's loaded
-        SHFILEINFOW sfi{};
-        uint flg = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
-        SHGetFileInfoW(L".pdf", 0, &sfi, sizeof(sfi), flg);
-    }
 
     // below is code that might use libmupdf functions so try to load it eagerly
     if (!LoadLibmupdf()) {

@@ -11,6 +11,7 @@ extern "C" {
 }
 
 #include "utils/BaseUtil.h"
+#include <cmath>
 #include "utils/WinUtil.h"
 #include "utils/GdiPlusUtil.h"
 #include "utils/FileUtil.h"
@@ -253,6 +254,94 @@ Gdiplus::Bitmap* FzImageFromData(const ByteSlice& d) {
     fz_drop_context_windows(ctx);
 
     return result;
+}
+
+#include "MoEpubCover.inl"
+
+// Opening the entire reader model here would enumerate every page, touch
+// preferences and potentially ask for a password. Only open chapter zero.
+static Gdiplus::Bitmap* RenderCover(fz_context* ctx, fz_stream* input, const char* name, int edge) {
+    fz_document* doc = nullptr;
+    fz_page* page = nullptr;
+    fz_pixmap* pix = nullptr;
+    fz_var(doc);
+    fz_var(page);
+    fz_var(pix);
+    fz_try(ctx) {
+        fz_seek(ctx, input, 0, SEEK_SET);
+        doc = fz_open_document_with_stream(ctx, name, input);
+        if (!fz_needs_password(ctx, doc)) {
+            if (fz_is_document_reflowable(ctx, doc)) fz_layout_document(ctx, doc, 420, 610, 14);
+            page = fz_load_chapter_page(ctx, doc, 0, 0);
+            auto bounds = fz_bound_page(ctx, page);
+            float w = bounds.x1 - bounds.x0, h = bounds.y1 - bounds.y0;
+            if (w > 0 && h > 0 && std::isfinite(w) && std::isfinite(h)) {
+                float scale = edge / std::max(w, h);
+                auto matrix = fz_pre_translate(fz_scale(scale, scale), -bounds.x0, -bounds.y0);
+                if (std::isfinite(scale))
+                    pix = fz_new_pixmap_from_page(ctx, page, matrix, fz_device_bgr(ctx), 0);
+            }
+        }
+    }
+    fz_always(ctx) {
+        fz_drop_page(ctx, page);
+        fz_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        return nullptr;
+    }
+    if (!pix) return nullptr;
+    defer { fz_drop_pixmap(ctx, pix); };
+    if (pix->n != 3 || pix->w < 1 || pix->h < 1 || pix->w > edge+2 || pix->h > edge+2) return nullptr;
+    Gdiplus::Rect rect(0, 0, pix->w, pix->h);
+    auto image = new Gdiplus::Bitmap(pix->w, pix->h, PixelFormat24bppRGB);
+    Gdiplus::BitmapData data{};
+    if (image->LockBits(&rect, Gdiplus::ImageLockModeWrite, PixelFormat24bppRGB, &data) != Gdiplus::Ok) {
+        delete image;
+        return nullptr;
+    }
+    for (int y = 0; y < pix->h; ++y)
+        memcpy((u8*)data.Scan0 + y * data.Stride, pix->samples + y * pix->stride, pix->w * 3);
+    image->UnlockBits(&data);
+    return image;
+}
+
+Gdiplus::Bitmap* LoadShelfCover(const char* path, int edge) {
+    if (!path || edge < 1 || edge > 512) return nullptr;
+    auto name = ToWStrTemp(path);
+    // Merely browsing the shelf should never hydrate cloud placeholders or
+    // reconnect network shares. Missing links retain their normal file icons.
+    if (!name || !name[0] || name[1] != L':' || (name[2] != L'\\' && name[2] != L'/')) return nullptr;
+    wchar_t drive[] = {name[0], L':', L'\\', 0};
+    if (GetDriveTypeW(drive) == DRIVE_REMOTE) return nullptr;
+    DWORD attr = GetFileAttributesW(name);
+    if (attr == INVALID_FILE_ATTRIBUTES ||
+        (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS |
+                 FILE_ATTRIBUTE_RECALL_ON_OPEN))) return nullptr;
+    auto ext = path::GetExtTemp(path);
+    if (str::EqI(ext, ".chm") || str::EqI(ext, ".ps") || str::EqI(ext, ".eps")) return nullptr;
+    auto ctx = fz_new_context_windows(8 << 20);
+    if (!ctx) return nullptr;
+    fz_stream *source = nullptr, *cover = nullptr;
+    Gdiplus::Bitmap* image = nullptr;
+    fz_var(source);
+    fz_var(cover);
+    fz_var(image);
+    fz_try(ctx) {
+        fz_register_document_handlers(ctx);
+        source = fz_open_file_w(ctx, name);
+        if (str::EqI(ext, ".epub")) cover = OpenEpubCover(ctx, source);
+        if (cover) image = RenderCover(ctx, cover, "cover.jpg", edge);
+        if (!image) image = RenderCover(ctx, source, path, edge);
+    }
+    fz_always(ctx) {
+        fz_drop_stream(ctx, cover);
+        fz_drop_stream(ctx, source);
+    }
+    fz_catch(ctx) { fz_report_error(ctx); }
+    fz_drop_context_windows(ctx);
+    return image;
 }
 
 Gdiplus::Bitmap* BitmapFromData(const ByteSlice& bmpData) {

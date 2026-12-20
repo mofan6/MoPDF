@@ -18,11 +18,12 @@ using Microsoft::WRL::ComPtr;
 // prevents Windows picking the user's installed Regular or Black for Medium.
 // Supplying the owner to DirectWrite avoids a second full-size font copy.
 struct FaceData final : Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IUnknown> {
-    ByteSlice bytes=LoadDataResource(402);
+    ByteSlice bytes;
     ~FaceData(){bytes.Free();}
 };
 struct UiTypeface {
     HANDLE gdi=nullptr;
+    gp::PrivateFontCollection* fallback=nullptr;
     ComPtr<FaceData> data;
     ComPtr<IDWriteFactory5> factory;
     ComPtr<IDWriteInMemoryFontFileLoader> loader;
@@ -54,20 +55,29 @@ struct UiTypeface {
         loader.Reset();factory.Reset();
         if(gdi)RemoveFontMemResourceEx(gdi);
         gdi=nullptr;
-        delete uiPrivate;uiPrivate=nullptr;
+        delete fallback;fallback=nullptr;
         data.Reset();
     }
 };
 static UiTypeface uiFont;
-void registerFace(){
+void registerFace(ByteSlice& prepared){
     if(uiFont.data)return;
     uiFont.data=Microsoft::WRL::Make<FaceData>();
-    if(!uiFont.data||uiFont.data->bytes.empty())return;
+    if(!uiFont.data)return;
+    uiFont.data->bytes=prepared.empty()?LoadDataResource(402):prepared;
+    prepared={};
     const auto& bytes=uiFont.data->bytes;
+    if(bytes.empty())return;
     DWORD count=0;
     uiFont.gdi=AddFontMemResourceEx(bytes.data(),bytes.Size(),nullptr,&count);
-    uiPrivate=new gp::PrivateFontCollection;
-    uiPrivate->AddMemoryFont(bytes.data(),bytes.Size());
+}
+gp::PrivateFontCollection* fallbackCollection(){
+    if(!uiFont.fallback&&uiFont.data&&!uiFont.data->bytes.empty()){
+        const auto& bytes=uiFont.data->bytes;
+        uiFont.fallback=new gp::PrivateFontCollection;
+        uiFont.fallback->AddMemoryFont(bytes.data(),bytes.Size());
+    }
+    return uiFont.fallback;
 }
 struct GlyphTile {
     std::wstring label;

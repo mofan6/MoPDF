@@ -438,6 +438,8 @@ class EngineBase {
     // coordinates of the individual glyphs)
     // caller needs to free() the result and *coordsOut (if coordsOut is non-nullptr)
     virtual PageText ExtractPageText(int pageNo) = 0;
+    // A search can visit every page without rendering any of them.
+    virtual PageText ExtractSearchText(int pageNo) { return ExtractPageText(pageNo); }
     // pages where clipping doesn't help are rendered in larger tiles
     virtual bool HasClipOptimizations(int pageNo) = 0;
 

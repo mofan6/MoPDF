@@ -6,6 +6,7 @@ constexpr int kThumbnailDx = 212;
 constexpr int kThumbnailDy = 150;
 
 RenderedBitmap* LoadThumbnail(FileState* fs);
+bool RefreshHomeThumbnail(const char* path);
 bool HasThumbnail(FileState* fs);
 void SetThumbnail(FileState* fs, RenderedBitmap* bmp);
 void SaveThumbnail(FileState* fs);

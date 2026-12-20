@@ -3,7 +3,7 @@
 <!-- 固定首图为「秒开万页 PDF」原版海报。发布新版本时保留这张图和首图位置，新海报放在下载区下方。 -->
 
 <p align="center">
-  <strong><a href="https://github.com/mofan6/MoPDF/releases/tag/v1.2.2">下载 MoPDF 1.2.2</a></strong>
+  <strong><a href="https://github.com/mofan6/MoPDF/releases/tag/v1.2.3">下载 MoPDF 1.2.3</a></strong>
   &nbsp; · &nbsp; <a href="docs/guide.md">图文手册</a>
   &nbsp; · &nbsp; <a href="app/docs/MoPDF-Guide.pdf">离线指南</a>
   &nbsp; · &nbsp; <a href="https://github.com/mofan6/MoPDF/issues">反馈问题</a>
@@ -18,15 +18,15 @@
 
 </details>
 
-## 下载 1.2.2
+## 下载 1.2.3
 
-[本版更新](https://github.com/mofan6/MoPDF/releases/tag/v1.2.2)　按 <kbd>Ctrl + E</kbd> 打开书架，把常用文档和文件夹拖进去，按分组整理。阅读时书架会在同一窗口打开，关闭书架标签就能接着读。
+[本版更新](https://github.com/mofan6/MoPDF/releases/tag/v1.2.3)　按 <kbd>Ctrl + E</kbd> 打开书架，直接看封面找书。PDF 显示首页，EPUB 优先显示原书封面。安装包和便携包也都变小了。
 
 | Windows 设备 | 安装版 · EXE | 便携版 · ZIP |
 | :--- | :--- | :--- |
-| **x64**　大多数 Intel 和 AMD 电脑 | [下载 64 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-64-install.exe?v=67ce9eaa7097) 21.97 MiB | [下载 64 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-64.zip?v=106dbe18ae99) 20.49 MiB |
-| **x86**　32 位 Windows | [下载 32 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-install.exe?v=6834d5052f34) 20.56 MiB | [下载 32 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2.zip?v=2ca8be1d9290) 19.65 MiB |
-| **ARM64**　骁龙等 Arm 设备 | [下载 ARM64 安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-arm64-install.exe?v=01707e4b738a) 20.21 MiB | [下载 ARM64 便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-arm64.zip?v=475054f9232d) 19.35 MiB |
+| **x64**　大多数 Intel 和 AMD 电脑 | [下载 64 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.3/MoPDF-1.2.3-64-install.exe?v=cccd4f5f528c) 21.22 MiB | [下载 64 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.3/MoPDF-1.2.3-64.zip?v=4b6d23e5b772) 19.70 MiB |
+| **x86**　32 位 Windows | [下载 32 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.3/MoPDF-1.2.3-install.exe?v=f8985be9f0a6) 19.87 MiB | [下载 32 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.3/MoPDF-1.2.3.zip?v=a2837cc1af89) 18.91 MiB |
+| **ARM64**　骁龙等 Arm 设备 | [下载 ARM64 安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.3/MoPDF-1.2.3-arm64-install.exe?v=0954d34654cf) 19.60 MiB | [下载 ARM64 便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.3/MoPDF-1.2.3-arm64.zip?v=581bf25d01f9) 18.70 MiB |
 
 安装版默认勾选常用文档格式关联，应用关联时会请求管理员权限。便携版解压后，双击 `MoPDF.exe` 即可使用。阅读指南和界面字体已内置。
 
@@ -34,9 +34,9 @@
 
 <!-- 新功能海报从这里开始，每张使用独立文件，保留已有海报。 -->
 
-[![按 Ctrl + E 打开书架，按分组整理文档和文件夹](docs/images/cover.png)](docs/images/shelf.png)
+[![按 Ctrl + E 打开书架，看封面找书](docs/images/book-covers.png)](docs/images/shelf.png)
 
-**书架**　把文件和文件夹拖进书架，按分组整理。也可以在“最近打开”里右键把文档加入书架。移除书架里的链接会保留原文件。
+**书架**　把文件和文件夹拖进书架，按分组整理。按 Page Up 或 Page Down 翻页，点封面打开文档。也可以在“最近打开”里右键把文档加入书架。移除书架里的链接会保留原文件。
 
 [![无缝连读 PDF、跨页截图和打印预览](docs/images/seamless-reading.png)](docs/images/reading-wisteria-light.png)
 

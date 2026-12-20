@@ -26,7 +26,7 @@ static bool isDigit(WCHAR c) {
 DocumentTextCache::DocumentTextCache(EngineBase* engine) : engine(engine) {
     nPages = engine->PageCount();
     pagesText = AllocArray<PageText>(nPages);
-    debugSize = nPages * (sizeof(Rect*) + sizeof(WCHAR*) + sizeof(int));
+    debugSize = nPages * sizeof(PageText);
 
     InitializeCriticalSection(&access);
 }
@@ -35,10 +35,9 @@ DocumentTextCache::~DocumentTextCache() {
     EnterCriticalSection(&access);
 
     for (int i = 0; i < nPages; i++) {
-        PageText* pageText = &pagesText[i];
-        free(pageText->coords);
-        free(pageText->text);
+        FreePageText(&pagesText[i]);
     }
+    replacedText.FreeMembers();
     free(pagesText);
     LeaveCriticalSection(&access);
     DeleteCriticalSection(&access);
@@ -47,37 +46,81 @@ DocumentTextCache::~DocumentTextCache() {
 bool DocumentTextCache::HasTextForPage(int pageNo) const {
     // Mouse hit-testing should not wait for extraction on a different page.
     if (pageNo < 1 || pageNo > nPages || !TryEnterCriticalSection(&access)) return false;
-    bool cached = pagesText[pageNo - 1].text != nullptr;
+    auto page = &pagesText[pageNo - 1];
+    bool cached = page->text && (!page->len || (page->coords && page != recentSearch[0] && page != recentSearch[1]));
     LeaveCriticalSection(&access);
     return cached;
 }
 
 const WCHAR* DocumentTextCache::GetTextForPage(int pageNo, int* lenOut, Rect** coordsOut) {
-    if (pageNo < 1 || pageNo > nPages) {
-        if (lenOut) *lenOut = 0;
-        if (coordsOut) *coordsOut = nullptr;
-        return L"";
-    }
+    return LoadText(pageNo, false, lenOut, coordsOut);
+}
+
+const WCHAR* DocumentTextCache::GetSearchText(int pageNo, int* lenOut) {
+    return LoadText(pageNo, true, lenOut, nullptr);
+}
+
+const WCHAR* DocumentTextCache::LoadText(int pageNo, bool search, int* lenOut, Rect** coordsOut) {
+    if (lenOut) *lenOut = 0;
+    if (coordsOut) *coordsOut = nullptr;
+    if (pageNo < 1 || pageNo > nPages) return L"";
 
     ScopedCritSec scope(&access);
-    PageText* pageText = &pagesText[pageNo - 1];
-
-    if (!pageText->text) {
-        *pageText = engine->ExtractPageText(pageNo);
-        if (!pageText->text) {
-            pageText->text = str::Dup(L"");
-            pageText->len = 0;
+    auto page = &pagesText[pageNo - 1];
+    if (!page->text || (!search && page->len && !page->coords)) {
+        auto data = search ? engine->ExtractSearchText(pageNo) : engine->ExtractPageText(pageNo);
+        if ((!data.text && page->text) || (data.len && (!data.text || !data.coords))) {
+            // A transient failure must not invalidate a previous search.
+            FreePageText(&data);
+            return L"";
         }
-        debugSize += (pageText->len + 1) * (int)(sizeof(WCHAR) + sizeof(Rect));
-    }
+        if (!data.text) data.text = str::Dup(L"");
+        if (!data.len) {
+            free(data.coords);
+            data.coords = nullptr;
+        }
+        if (page->text && data.len == page->len && str::Eq(page->text, data.text)) {
+            free(data.text);
+            data.text = page->text;
+        } else {
+            // An edit may have changed the contents since the search. Keep
+            // the old string alive for a search in progress on another thread.
+            if (page->text) replacedText.Append(page->text);
+            size_t bytes = (size_t(data.len) + 1) * sizeof(WCHAR);
+            // Engine vectors transfer their spare capacity along with the data.
+            if (bytes >= 1024) {
+                if (auto compact = (WCHAR*)realloc(data.text, bytes)) data.text = compact;
+            }
+            debugSize += bytes;
+        }
+        *page = data;
+        size_t bytes = size_t(page->len) * sizeof(Rect);
+        if (!search && bytes >= 1024) {
+            if (auto compact = (Rect*)realloc(page->coords, bytes)) page->coords = compact;
+        }
+        debugSize += bytes;
 
-    if (lenOut) {
-        *lenOut = pageText->len;
+        // Most hits fit on one page or straddle a single page break.
+        // Reuse those boxes for highlighting without extracting twice.
+        if (search && page->len) {
+            if (auto old = recentSearch[1]) {
+                debugSize -= size_t(old->len) * sizeof(Rect);
+                free(old->coords);
+                old->coords = nullptr;
+            }
+            recentSearch[1] = recentSearch[0];
+            recentSearch[0] = page;
+        }
     }
-    if (coordsOut) {
-        *coordsOut = pageText->coords;
+    if (!search) {
+        // Includes the renderer's prefetch, even when coordsOut is null.
+        for (auto& pending : recentSearch) {
+            if (pending == page) pending = nullptr;
+        }
     }
-    return pageText->text;
+    if (lenOut) *lenOut = page->len;
+    if (coordsOut) *coordsOut = page->coords;
+    return page->text;
 }
 
 TextSelection::TextSelection(EngineBase* engine, DocumentTextCache* textCache) : engine(engine), textCache(textCache) {}
@@ -155,7 +198,7 @@ static void FillResultRects(TextSelection* ts, int pageNo, int glyph, int length
     int len;
     Rect* coords;
     const WCHAR* text = ts->textCache->GetTextForPage(pageNo, &len, &coords);
-    ReportIf(len < glyph + length);
+    if (!coords || glyph < 0 || length <= 0 || glyph > len || length > len - glyph) return;
     Rect mediabox = ts->engine->PageMediabox(pageNo).Round();
     Rect *c = &coords[glyph], *end = c + length;
     while (c < end) {
@@ -212,6 +255,7 @@ bool TextSelection::IsOverGlyph(int pageNo, double x, double y) {
     int textLen;
     Rect* coords;
     textCache->GetTextForPage(pageNo, &textLen, &coords);
+    if (!coords || !textLen) return false;
 
     int glyphIx = FindClosestGlyph(this, pageNo, x, y);
     Point pt = ToPoint(PointF((float)x, (float)y));
@@ -266,7 +310,14 @@ void TextSelection::SelectUpTo(int pageNo, int glyphIx) {
         textCache->GetTextForPage(page, &textLen);
 
         int glyph = page == fromPage ? fromGlyph : 0;
-        int length = (page == toPage ? toGlyph : textLen) - glyph;
+        int last = page == toPage ? toGlyph : textLen;
+        // After re-extracting an edited page, an old hit may extend past
+        // the new text. Never return a partial hit with an invalid cursor.
+        if (glyph < 0 || glyph > last || last > textLen) {
+            result.len = 0;
+            return;
+        }
+        int length = last - glyph;
         if (length > 0) {
             FillResultRects(this, page, glyph, length);
         }

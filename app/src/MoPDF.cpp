@@ -1819,7 +1819,8 @@ MainWindow* LoadDocumentFinish(LoadArgs* args) {
         WindowTab* tab = new WindowTab(win);
         tab->SetFilePath(fullPath);
         win->currentTabTemp = AddTabToWindow(win, tab);
-        win->RedrawAll(true);
+        // ReplaceDocumentInCurrentTab paints the ready model synchronously.
+        if (args->lazyLoad) win->RedrawAll(false);
 
         // logf("LoadDocument: !forceReuse, created win->CurrentTab() at 0x%p\n", win->CurrentTab());
     } else {
@@ -2143,6 +2144,7 @@ void LoadModelIntoTab(WindowTab* tab) {
     CloseDocumentInCurrentTab(win, true, false);
     win->currentTabTemp = tab;
     win->ctrl = tab->ctrl;
+    if (gRenderCache) gRenderCache->SetTabVisible(win->AsFixed(), true);
 
     // Only animate between the two home views. The reader buffer may still
     // contain a document when reaching either of them from a document tab.
@@ -2411,6 +2413,7 @@ static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool 
     if (win->uiaProvider) {
         win->uiaProvider->OnDocumentUnload();
     }
+    if (!deleteModel && gRenderCache) gRenderCache->SetTabVisible(win->AsFixed(), false);
     win->ctrl = nullptr;
     WindowTab* currentTab = win->CurrentTab();
     if (currentTab) {
@@ -4437,8 +4440,6 @@ static bool FrameOnKeydown(MainWindow* win, WPARAM key, LPARAM lp) {
         CancelDrag(win);
         return true;
     }
-    if (win->IsCurrentTabShelf() && !IsCtrlPressed() && !IsShiftPressed() &&
-        BookShelfKey(win, key)) return true;
 
     bool isCtrl = IsCtrlPressed();
     bool isShift = IsShiftPressed();

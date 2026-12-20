@@ -5,7 +5,7 @@ struct DocumentTextCache {
     EngineBase* engine = nullptr;
     int nPages = 0;
     PageText* pagesText = nullptr;
-    int debugSize = 0;
+    size_t debugSize = 0;
 
     mutable CRITICAL_SECTION access;
 
@@ -14,6 +14,14 @@ struct DocumentTextCache {
 
     bool HasTextForPage(int pageNo) const;
     const WCHAR* GetTextForPage(int pageNo, int* lenOut = nullptr, Rect** coordsOut = nullptr);
+    const WCHAR* GetSearchText(int pageNo, int* lenOut = nullptr);
+
+  private:
+    // Only these unshared coordinates may be reclaimed. Search strings and
+    // coordinates returned to regular readers live as long as the cache.
+    PageText* recentSearch[2]{};
+    Vec<WCHAR*> replacedText;
+    const WCHAR* LoadText(int pageNo, bool search, int* lenOut, Rect** coordsOut);
 };
 
 // TODO: replace with Vec<TextSel>
