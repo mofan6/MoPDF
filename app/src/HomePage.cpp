@@ -5,6 +5,10 @@
 #include "MoSurface.h"
 #include "utils/ScopedWin.h"
 #include "utils/Dpi.h"
+#include "utils/ThreadUtil.h"
+#include "utils/UITask.h"
+#include "utils/GdiPlusUtil.h"
+#include <vector>
 #include "utils/FileUtil.h"
 #include "utils/WinUtil.h"
 #include "utils/ZipUtil.h"
@@ -26,6 +30,7 @@
 #include "MoPDF.h"
 #include "MainWindow.h"
 #include "WindowTab.h"
+#include "Tabs.h"
 #include "resource.h"
 #include "Commands.h"
 #include "FileThumbnails.h"
@@ -34,6 +39,8 @@
 #include "Version.h"
 #include "Theme.h"
 #include "AppSettings.h"
+#include "MoPDFDialogs.h"
+#include "Notifications.h"
 #include "utils/Log.h"
 
 #ifndef ABOUT_USE_LESS_COLORS
@@ -1003,4 +1010,9 @@ static void DrawHomePageLayout(const HomePageLayout& l) {
     }
 }
 
+#include "MoShelfData.h"
+#include "MoShelfPicker.inl"
+#include "MoFormatIcons.h"
+#include "MoShelf.inl"
+#include "MoShelfView.inl"
 #include "MoLibrary.inl"

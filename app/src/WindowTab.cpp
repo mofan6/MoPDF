@@ -2,6 +2,7 @@
    License: GPLv3 */
 
 #include "utils/BaseUtil.h"
+#include "MoSurface.h"
 #include "utils/ScopedWin.h"
 #include "utils/FileUtil.h"
 #include "utils/FileWatcher.h"
@@ -36,7 +37,7 @@ void WindowTab::SetFilePath(const char* path) {
 
 bool WindowTab::IsAboutTab() const {
     ReportIf(type == WindowTab::Type::None);
-    return type == WindowTab::Type::About;
+    return type == Type::About || type == Type::Shelf;
 }
 
 WindowTab::~WindowTab() {
@@ -83,6 +84,8 @@ EngineBase* WindowTab::GetEngine() const {
 }
 
 const char* WindowTab::GetTabTitle() const {
+    if (type == Type::About) return Mo::local("Home", "主页");
+    if (type == Type::Shelf) return Mo::local("Bookshelf", "书架");
     if (gGlobalPrefs->fullPathInTitle) {
         return filePath;
     }

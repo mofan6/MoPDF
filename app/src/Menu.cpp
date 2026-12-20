@@ -516,6 +516,14 @@ MenuDef menuDefFavorites[] = {
         CmdFavoriteToggle,
     },
     {
+        kMenuSeparator,
+        0,
+    },
+    {
+        "Bookshelf",
+        CmdOpenShelf,
+    },
+    {
         nullptr,
         0,
     },
@@ -1319,6 +1327,9 @@ std::pair<bool, bool> GetCommandIdState(BuildMenuCtx* ctx, int cmdId) {
     if (cmdId == CmdFileAssociations) {
         return {gPluginMode || !HasPermission(Perm::RegistryAccess | Perm::DiskAccess), false};
     }
+    if (cmdId == CmdOpenShelf) {
+        return {gPluginMode || !HasPermission(Perm::SavePreferences | Perm::DiskAccess), false};
+    }
     if (!HasPermission(Perm::InternetAccess)) {
         remove |= cmdIdInList(removeIfNoInternetPerms);
     }
@@ -1438,6 +1449,8 @@ HMENU BuildMenuFromDef(MenuDef* menuDef, HMENU menu, BuildMenuCtx* ctx) {
         const char* title = md.title;
         if (cmdId == CmdFileAssociations) {
             title = Mo::local("File associations", "关联", "File associations");
+        } else if (cmdId == CmdOpenShelf) {
+            title = Mo::local("Bookshelf", "书架");
         } else if (cmdId == CmdCaptureRegion) {
             title = Mo::local("Capture region", "区域截图");
         } else if (cmdId == CmdSeamlessContinuous) {
@@ -1669,7 +1682,7 @@ static void MenuUpdateStateForWindow(MainWindow* win) {
     }
 
     SetMenuStateForSelection(tab, win->menu);
-    MenuSetEnabled(win->menu, CmdClose, IsFileCloseMenuEnabled());
+    MenuSetEnabled(win->menu, CmdClose, (tab && tab->type == WindowTab::Type::Shelf) || IsFileCloseMenuEnabled());
 
     MenuUpdatePrintItem(win, win->menu);
 
@@ -1735,6 +1748,11 @@ void OnAboutContextMenu(MainWindow* win, int x, int y) {
     }
 
     HMENU popup = BuildMenuFromDef(menuDefContextStart, CreatePopupMenu(), nullptr);
+    if (!gPluginMode) {
+        InsertMenuW(popup, CmdPinSelectedDocument, MF_BYCOMMAND | MF_STRING, CmdOpenShelf,
+                    Mo::ui("Add to bookshelf", "加入书架"));
+    }
+    std::string selectedPath(path);
     MenuSetChecked(popup, CmdPinSelectedDocument, fs->isPinned);
     POINT pt = {x, y};
     MapWindowPoints(win->hwndCanvas, HWND_DESKTOP, &pt, 1);
@@ -1743,6 +1761,10 @@ void OnAboutContextMenu(MainWindow* win, int x, int y) {
     FreeMenuOwnerDrawInfoData(popup);
     DestroyMenu(popup);
 
+    if (CmdOpenShelf == cmd) {
+        if (IsMainWindowValid(win)) AddToBookShelf(win, selectedPath.c_str());
+        return;
+    }
     if (CmdOpenSelectedDocument == cmd) {
         LoadArgs args(path, win);
         args.activateExisting = !IsCtrlPressed();

@@ -398,6 +398,12 @@ const annotations: Field[] = [
   mkField("ToolShape", Int, 0, "last shape selection, zero for arrow"),
 ];
 
+const shelfLink: Field[] = [
+  mkField("Path", Str, "", "absolute path of a file or folder"),
+  mkField("GroupName", Str, "", "empty for an ungrouped link"),
+  mkField("IsFolder", Bool, false, "true for a folder link"),
+];
+
 const favorite: Field[] = [
   mkField("Name", Str, null, "name of this favorite as shown in the menu"),
   mkField("PageNo", Int, 0, "number of the bookmarked page"),
@@ -848,6 +854,9 @@ const globalPrefs: Field[] = [
     "default position (x, y) and size (width, height) of the window",
   ),
 
+  mkCompactArray("ShelfGroups", Str, null, "named shelf groups, including empty ones"),
+  mkArray("ShelfLinks", shelfLink, "user-added shelf links in insertion order"),
+  mkField("ShelfSort", Int, 0, "shelf sort order (0 newest first, 1 name, 2 type)"),
   mkArray("FileStates", fileSettings, "information about opened files (in most recently used order)"),
   setVersion(mkArray("SessionData", sessionData, "state of the last session, usage depends on RestoreSession"), "3.1"),
 

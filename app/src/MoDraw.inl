@@ -44,7 +44,7 @@ static gp::Font* typeface(float size,bool bold,int family){
     f.font=new gp::Font(name,size,gp::FontStyleRegular,gp::UnitPixel,family==2?nullptr:uiPrivate);
     return f.font;
 }
-enum TextStyle { TextBold=1, TextCenter=2, TextIcon=4, TextLatin=8, TextWrap=16 };
+enum TextStyle { TextBold=1, TextCenter=2, TextIcon=4, TextLatin=8, TextWrap=16, TextTint=32 };
 bool typeset(G&,const wchar_t*,float,float,float,float,float,C,int);
 static void textBlock(G& g,const wchar_t* s,float x,float y,float w,float h,float size,C col,int style) {
     if(!s||w<4)return;

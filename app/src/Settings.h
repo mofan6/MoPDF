@@ -254,6 +254,16 @@ struct Theme {
     bool colorizeControls;
 };
 
+// user-added shelf links in insertion order
+struct ShelfLink {
+    // absolute path of a file or folder
+    char* path;
+    // empty for an ungrouped link
+    char* groupName;
+    // true for a folder link
+    bool isFolder;
+};
+
 // Values which are persisted for bookmarks/favorites
 struct Favorite {
     // name of this favorite as shown in the menu
@@ -531,6 +541,12 @@ struct GlobalPrefs {
     int windowState;
     // default position (can be on any monitor)
     Rect windowPos;
+    // named shelf groups, including empty ones
+    Vec<char*>* shelfGroups;
+    // user-added shelf links in insertion order
+    Vec<ShelfLink*>* shelfLinks;
+    // shelf sort order (0 newest first, 1 name, 2 type)
+    int shelfSort;
     // information about opened files (in most recently used order)
     Vec<FileState*>* fileStates;
     // state of the last session, usage depends on RestoreSession
@@ -718,6 +734,13 @@ static const FieldInfo gRectFields[] = {
 };
 static const StructInfo gRectInfo = {sizeof(Rect), 4, gRectFields, "X\0Y\0Dx\0Dy"};
 
+static const FieldInfo gShelfLinkFields[] = {
+    {offsetof(ShelfLink, path), SettingType::String, (intptr_t)""},
+    {offsetof(ShelfLink, groupName), SettingType::String, (intptr_t)""},
+    {offsetof(ShelfLink, isFolder), SettingType::Bool, false},
+};
+static const StructInfo gShelfLinkInfo = {sizeof(ShelfLink), 3, gShelfLinkFields, "Path\0GroupName\0IsFolder"};
+
 static const FieldInfo gFavoriteFields[] = {
     {offsetof(Favorite, name), SettingType::String, 0},
     {offsetof(Favorite, pageNo), SettingType::Int, 0},
@@ -888,6 +911,9 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, versionToSkip), SettingType::String, 0},
     {offsetof(GlobalPrefs, windowState), SettingType::Int, 1},
     {offsetof(GlobalPrefs, windowPos), SettingType::Compact, (intptr_t)&gRectInfo},
+    {offsetof(GlobalPrefs, shelfGroups), SettingType::StringArray, 0},
+    {offsetof(GlobalPrefs, shelfLinks), SettingType::Array, (intptr_t)&gShelfLinkInfo},
+    {offsetof(GlobalPrefs, shelfSort), SettingType::Int, 0},
     {offsetof(GlobalPrefs, fileStates), SettingType::Array, (intptr_t)&gFileStateInfo},
     {offsetof(GlobalPrefs, sessionData), SettingType::Array, (intptr_t)&gSessionDataInfo},
     {offsetof(GlobalPrefs, reopenOnce), SettingType::StringArray, 0},
@@ -897,7 +923,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment, (intptr_t)"Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 85, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), 88, gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0ReloadMo"
     "difiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSession\0ReuseInstance\0ShowMenubar\0ShowTo"
@@ -907,7 +933,8 @@ static const StructInfo gGlobalPrefsInfo = {
     "lOverScrollbar\0PreventSleepInFullscreen\0TabWidth\0Theme\0TocDy\0ToolbarSize\0TreeFontName\0TreeFontSize\0UIFontS"
     "ize\0DisableAntiAlias\0UseSysColors\0UseTabs\0ZoomLevels\0ZoomIncrement\0\0FixedPageUI\0\0EBookUI\0\0ComicBookUI\0"
     "\0ChmUI\0\0Annotations\0\0ExternalViewers\0\0ForwardSearch\0\0PrinterDefaults\0\0SelectionHandlers\0\0Shortcuts\0"
-    "\0Themes\0\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0FileStates\0SessionData\0Reopen"
+    "\0Themes\0\0\0DefaultPasswords\0UiLanguage\0VersionToSkip\0WindowState\0WindowPos\0"
+    "ShelfGroups\0ShelfLinks\0ShelfSort\0FileStates\0SessionData\0Reopen"
     "Once\0TimeOfLastUpdateCheck\0OpenCountWeek\0\0"};
 static const FieldInfo gTheme_1_Fields[] = {
     {offsetof(Theme, name), SettingType::String, (intptr_t)""},

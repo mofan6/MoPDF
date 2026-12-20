@@ -180,6 +180,20 @@ bool MainWindow::IsCurrentTabAbout() const {
     return nullptr == CurrentTab() || CurrentTab()->IsAboutTab();
 }
 
+bool MainWindow::IsCurrentTabShelf() const {
+    // A standalone home window has no tabs until its first document opens.
+    if (!shelf) return false;
+    auto tab = CurrentTab();
+    return !tab || tab->type == WindowTab::Type::Shelf;
+}
+
+void MainWindow::ResetHomeLinks() {
+    DeleteToolTip();
+    moHovered = -1;
+    urlOnLastButtonDown.Set(nullptr);
+    DeleteVecMembers(staticLinks);
+}
+
 bool MainWindow::IsDocLoaded() const {
     bool isLoaded = (ctrl != nullptr);
     bool isTabLoaded = (CurrentTab() && CurrentTab()->ctrl != nullptr);
@@ -212,6 +226,16 @@ WindowTab* MainWindow::CurrentTab() const {
     }
 #endif
     return nullptr;
+}
+
+WindowTab* MainWindow::PreviousTab() const {
+    if (TabCount() < 2) return nullptr;
+    auto current = CurrentTab();
+    for (int i = tabSelectionHistory->Size() - 1; i >= 0; --i) {
+        auto tab = tabSelectionHistory->At(i);
+        if (tab != current && GetTabIdx(tab) >= 0) return tab;
+    }
+    return GetTab(GetTab(0) == current ? 1 : 0);
 }
 
 int MainWindow::TabCount() const {

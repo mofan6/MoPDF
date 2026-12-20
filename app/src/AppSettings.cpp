@@ -28,6 +28,7 @@
 #include "ExternalViewers.h"
 #include "Flags.h"
 #include "MainWindow.h"
+#include "HomePage.h"
 #include "AppSettings.h"
 #include "AppTools.h"
 #include "Favorites.h"
@@ -338,13 +339,17 @@ static void RememberSessionState() {
 
     for (auto* win : gWindows) {
         SessionData* windowState = NewSessionData();
+        // Only documents are serialized. The shelf is a transient tab and
+        // the optional pinned home page is recreated before the first file.
+        auto selected = win->CurrentTab();
+        if (selected && selected->type == WindowTab::Type::Shelf) selected = win->PreviousTab();
+        int firstDocIndex = gGlobalPrefs->useTabs && !gGlobalPrefs->noHomeTab ? 2 : 1;
+        windowState->tabIndex = 1;
         for (WindowTab* tab : win->Tabs()) {
-            if (!tab->filePath) {
-                // home page tab
-                continue;
-            }
+            if (!tab->filePath) continue;
             const char* fp = tab->filePath;
             if (!tab->ctrl && !tab->tabState) continue;
+            if (tab == selected) windowState->tabIndex = firstDocIndex + windowState->tabStates->Size();
             if (!tab->ctrl && gGlobalPrefs->rememberStatePerDocument) {
                 // A lazy tab owns its exact startup state. A path lookup would
                 // conflate two windows reading the same file at different pages.
@@ -365,10 +370,6 @@ static void RememberSessionState() {
         if (windowState->tabStates->Size() == 0) {
             FreeSessionData(windowState);
             continue;
-        }
-        windowState->tabIndex = win->GetTabIdx(win->CurrentTab()) + 1;
-        if (windowState->tabIndex < 0) {
-            windowState->tabIndex = 0;
         }
         // TODO: allow recording this state without changing gGlobalPrefs
         RememberDefaultWindowPosition(win);
@@ -534,6 +535,7 @@ static void ReloadSettings() {
     ok = LoadSettings();
     ReportIf(!ok || !gGlobalPrefs);
 
+    RefreshBookShelves();
     // TODO: about window doesn't have to be at position 0
     if (gWindows.size() > 0 && gWindows.at(0)->IsCurrentTabAbout()) {
         MainWindow* win = gWindows.at(0);

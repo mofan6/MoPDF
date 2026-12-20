@@ -3,6 +3,15 @@
 
 #include "MoMotion.h"
 
+namespace Mo::Shelf { struct View; }
+namespace Mo { struct HomeSlide; }
+
+// Pixel bounds from the actual layout, shared by the two navigation endpoints.
+struct HomeAnchors {
+    Rect chip, back, rail;
+    Vec<Rect> cards;
+};
+
 struct DoubleBuffer;
 class RenderCancellation;
 struct LinkHandler;
@@ -61,6 +70,8 @@ struct StaticLink {
     char* tooltip = nullptr;
     Mo::Spring tint{0,0,0,105};
     bool dirty=false;
+    bool shelfRow=false;
+    float radius=0;
 
     explicit StaticLink(Rect rect, const char* target, const char* infotip = nullptr);
     StaticLink() = default;
@@ -79,6 +90,8 @@ struct MainWindow {
     //       !IsAboutWindow() && !IsDocLoaded()
     //       which doesn't allow distinction between PDF, XPS, etc. errors
     bool IsCurrentTabAbout() const;
+    bool IsCurrentTabShelf() const;
+    void ResetHomeLinks();
     bool IsDocLoaded() const;
     bool HasDocsLoaded() const;
 
@@ -90,6 +103,7 @@ struct MainWindow {
 
     WindowTab* currentTabTemp = nullptr; // points into tabs
     WindowTab* CurrentTab() const;
+    WindowTab* PreviousTab() const;
     int TabCount() const;
     Vec<WindowTab*> Tabs() const;
     WindowTab* GetTab(int idx) const;
@@ -195,6 +209,9 @@ struct MainWindow {
     double moIntroTime = 0;
     bool moTracking = false;
     int moPage = 0;
+    std::shared_ptr<Mo::Shelf::View> shelf;
+    HomeAnchors homeAnchors;
+    std::shared_ptr<Mo::HomeSlide> homeSlide;
 
 
     bool isFullScreen = false;

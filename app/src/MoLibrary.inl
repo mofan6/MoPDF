@@ -12,7 +12,8 @@ void DrawHomePage(MainWindow* win,HDC dc) {
     bool show=history && gGlobalPrefs->showStartPage;
     bool freq=gGlobalPrefs->homePageSortByFrequentlyRead;
     Vec<FileState*> files;
-    if(show){
+    bool shelf=win->IsCurrentTabShelf();
+    if(show&&!shelf){
         if(freq)gFileHistory.GetFrequencyOrder(files);
         else gFileHistory.GetRecentlyOpenedOrder(files);
     }
@@ -37,8 +38,10 @@ void DrawHomePage(MainWindow* win,HDC dc) {
     double now=Mo::frameTime();
     bool starting=!win->moIntroTime;
     if(starting)win->moIntroTime=now;
+    // Finish the startup flock before presenting the home page as a still.
+    if(win->homeSlide)win->moIntroTime=std::min(win->moIntroTime,now-610.);
     float intro=Mo::motion()?ease((now-win->moIntroTime)/610.0):1.f;
-    if(intro<1){
+    if(intro<1&&!shelf){
         if(!GetPropW(hwnd,L"Mo.HomeTick")){
             if(Mo::animate(hwnd,0x4d50))SetPropW(hwnd,L"Mo.HomeTick",(HANDLE)1);
         }
@@ -49,7 +52,12 @@ void DrawHomePage(MainWindow* win,HDC dc) {
         auto item=new StaticLink(rect,dest,tip);
         if(index==win->moHovered)item->tint.move(1,true);
         win->staticLinks.Append(item);
+        return item;
     };
+    if(shelf){
+        Shelf::paint(win,g,W,H,dpi,link);
+        return;
+    }
     auto chip=[&](float cx,float cy,int glyph,const char* dest,const char* label){
         link(cx-18,cy-18,36,36,dest,label);
         box(g,cx-18,cy-18,36,36,10,card,border);
@@ -57,6 +65,18 @@ void DrawHomePage(MainWindow* win,HDC dc) {
     };
     monogram(g,x,y,36);
     text(g,L"MoPDF",x+47,y-1,115,38,24,main,true,false,true);
+    win->homeAnchors.chip={};
+    if(width>400 && Shelf::allowed()){
+        float w=cn?124.f:148.f,l=x+width-90-w;
+        auto launch=link(l,y,w,36,"<mo.shelf>",local("Bookshelf   Ctrl + E","书架   Ctrl + E"));
+        launch->radius=10;
+        win->homeAnchors.chip=launch->rect;
+        box(g,l,y,w,36,10,ink(colors().active),ink(colors().accent,44));
+        Shelf::books(g,l+19,y+18,accent);
+        text(g,ui("Bookshelf","书架"),l+35,y,w-93,36,13,accent,true);
+        box(g,l+w-54,y+8,46,20,5,ink(colors().tile,193));
+        text(g,L"Ctrl E",l+w-54,y+8,46,20,11.5f,accent,false,true,true);
+    }
     if(width>255){
         chip(x+width-63,y+18,dark?0xe706:0xe708,"<mo.theme>",local("Select next theme","切换明暗主题","Toggle light and dark themes"));
         chip(x+width-18,y+18,0xe946,"<mo.about>",local("About MoPDF","关于 MoPDF","About MoPDF"));

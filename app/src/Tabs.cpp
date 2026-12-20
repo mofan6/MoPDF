@@ -96,6 +96,9 @@ void RemoveTab(WindowTab* tab) {
     UpdateTabFileDisplayStateForTab(tab);
     MainWindow* win = tab->win;
     bool closedCurrentTab = (tab == win->CurrentTab());
+    bool shelf = tab->type == WindowTab::Type::Shelf;
+    auto returnTo = shelf && closedCurrentTab ? win->PreviousTab() : nullptr;
+    if (shelf) win->shelf.reset();
     if (closedCurrentTab) CancelCanvasInteraction(win);
     win->tabSelectionHistory->Remove(tab);
     int idx = win->GetTabIdx(tab);
@@ -114,29 +117,9 @@ void RemoveTab(WindowTab* tab) {
     if (!closedCurrentTab) {
         return;
     }
-    // if the removed tab was the current one, select another
-#if 0
-    WindowTab* curr = win->CurrentTab();
-    WindowTab* newCurrent = curr;
-    if (!curr || newCurrent == tab) {
-        // TODO(tabs): why do I need win->tabSelectionHistory.Size() > 0
-        if (win->tabSelectionHistory->Size() > 0) {
-            newCurrent = win->tabSelectionHistory->Pop();
-        } else {
-            newCurrent = win->GetTab(0);
-        }
-    }
-    int newIdx = win->GetTabIdx(newCurrent);
-    win->tabsCtrl->SetSelected(newIdx);
-    tab = win->CurrentTab();
-    LoadModelIntoTab(tab);
-#else
-    // select tab to the right or to the left if nothing to the right
-    int newIdx = idx;
-    int lastIdx = nTabs - 1;
-    if (newIdx > lastIdx) {
-        newIdx = lastIdx;
-    }
+    // Closing the shelf returns to the page that opened it, even after reordering.
+    int newIdx = returnTo ? win->GetTabIdx(returnTo) : -1;
+    if (newIdx < 0) newIdx = std::min(idx, nTabs - 1);
     win->tabsCtrl->SetSelected(newIdx);
     tab = win->CurrentTab();
     // seen in crash report that tab was WindowTab::Type::None
@@ -144,12 +127,11 @@ void RemoveTab(WindowTab* tab) {
     if (tab && tab->type != WindowTab::Type::None) {
         LoadModelIntoTab(tab);
     }
-#endif
 }
 
 static void CloseWindowIfNoDocuments(MainWindow* win) {
     for (auto& tab : win->Tabs()) {
-        if (!tab->IsAboutTab()) {
+        if (tab->type != WindowTab::Type::About) {
             return;
         }
     }
@@ -158,6 +140,7 @@ static void CloseWindowIfNoDocuments(MainWindow* win) {
 }
 
 static void MaybeMigrateTab(WindowTab* tab, MainWindow* newWin) {
+    if (!tab || tab->IsAboutTab()) return;
     MainWindow* oldWin = tab->win;
 
     // don't migrate if it's only one document tab and not
@@ -297,14 +280,12 @@ void CollectTabsToClose(MainWindow* win, WindowTab* currTab, Vec<WindowTab*>& to
     int nTabs = win->TabCount();
     bool seenCurrent = false;
     for (int i = 0; i < nTabs; i++) {
-        WindowTab* tab = win->Tabs()[i];
-        if (tab->IsAboutTab()) {
-            continue;
-        }
+        WindowTab* tab = win->GetTab(i);
         if (currTab == tab) {
             seenCurrent = true;
             continue;
         }
+        if (tab->type == WindowTab::Type::About) continue;
         toCloseOther.Append(tab);
         if (seenCurrent) {
             toCloseRight.Append(tab);
@@ -330,7 +311,7 @@ void CloseAllTabs(MainWindow* win) {
     int nTabs = win->TabCount();
     for (int i = 0; i < nTabs; i++) {
         WindowTab* t = win->GetTab(i);
-        if (t->IsAboutTab()) {
+        if (t->type == WindowTab::Type::About) {
             continue;
         }
         toClose.Append(t);
@@ -350,11 +331,16 @@ static void TabsContextMenu(ContextMenuEvent* ev) {
 
     int nTabs = tabsCtrl->TabCount();
     WindowTab* tabUnderMouse = win->Tabs()[tabIdx];
-    if (tabUnderMouse->IsAboutTab()) {
+    if (tabUnderMouse->type == WindowTab::Type::About) {
         return;
     }
     POINT pt = ToPOINT(ev->mouseScreen);
-    HMENU popup = BuildMenuFromDef(menuDefContextTab, CreatePopupMenu(), nullptr);
+    auto def = menuDefContextTab;
+    if (tabUnderMouse->type == WindowTab::Type::Shelf) {
+        // Keep the close commands, omit file actions and their separator.
+        while (def->title && def->idOrSubmenu != CmdClose) ++def;
+    }
+    HMENU popup = BuildMenuFromDef(def, CreatePopupMenu(), nullptr);
 
     Vec<WindowTab*> toCloseOther;
     Vec<WindowTab*> toCloseRight;
@@ -527,42 +513,54 @@ void SaveCurrentWindowTab(MainWindow* win) {
     win->tabSelectionHistory->Append(tab);
 }
 
-WindowTab* AddTabToWindow(MainWindow* win, WindowTab* tab) {
-    ReportIf(!win);
-    if (!win) {
-        return nullptr;
-    }
-
-    auto tabs = win->tabsCtrl;
-    int idx = win->TabCount();
-    bool useTabs = gGlobalPrefs->useTabs;
-    bool noHomeTab = gGlobalPrefs->noHomeTab;
-    bool createHomeTab = useTabs && !noHomeTab && (idx == 0);
-    if (createHomeTab) {
-        WindowTab* homeTab = new WindowTab(win);
-        homeTab->type = WindowTab::Type::About;
-        homeTab->frameTitle = str::Dup("MoPDF");
-        homeTab->canvasRc = win->canvasRc;
-        TabInfo* newTab = new TabInfo();
-        newTab->text = str::Dup(Mo::local("Home","主页"));
-        newTab->tooltip = nullptr;
-        newTab->isPinned = true;
-        newTab->canClose = true;
-        newTab->userData = (UINT_PTR)homeTab;
-        int insertedIdx = tabs->InsertTab(idx, newTab);
-        ReportIf(insertedIdx != 0);
-        idx++;
-    }
-
+static bool AppendTab(MainWindow* win, WindowTab* tab) {
     tab->canvasRc = win->canvasRc;
     TabInfo* newTab = new TabInfo();
     newTab->text = str::Dup(tab->GetTabTitle());
     newTab->tooltip = str::Dup(tab->filePath);
     newTab->userData = (UINT_PTR)tab;
+    newTab->isPinned = tab->type == WindowTab::Type::About;
+    if (newTab->isPinned) newTab->icon = 0xe80f;
+    if (tab->type == WindowTab::Type::Shelf) newTab->icon = 0xe8f1;
+    if (win->tabsCtrl->InsertTab(win->TabCount(), newTab) >= 0) return true;
+    delete newTab;
+    return false;
+}
 
-    int insertedIdx = tabs->InsertTab(idx, newTab);
-    ReportIf(insertedIdx == -1);
-    tabs->SetSelected(insertedIdx);
+static WindowTab* AppendStartTab(MainWindow* win, WindowTab::Type type) {
+    auto tab = std::make_unique<WindowTab>(win);
+    tab->type = type;
+    tab->frameTitle = str::Dup("MoPDF");
+    return AppendTab(win, tab.get()) ? tab.release() : nullptr;
+}
+
+void SelectShelfTab(MainWindow* win) {
+    for (auto tab : win->Tabs()) {
+        if (tab->type == WindowTab::Type::Shelf) {
+            SelectTabInWindow(tab);
+            return;
+        }
+    }
+    SaveCurrentWindowTab(win);
+    auto tab = AppendStartTab(win, WindowTab::Type::Shelf);
+    if (!tab) {
+        win->shelf.reset();
+        return;
+    }
+    UpdateTabWidth(win);
+    LoadModelIntoTab(tab);
+}
+
+WindowTab* AddTabToWindow(MainWindow* win, WindowTab* tab) {
+    ReportIf(!win);
+    if (!win) return nullptr;
+    if (!win->TabCount() && gGlobalPrefs->useTabs) {
+        if (!gGlobalPrefs->noHomeTab) AppendStartTab(win, WindowTab::Type::About);
+        // The first file opened from a standalone shelf gets its own tab.
+        if (win->shelf) AppendStartTab(win, WindowTab::Type::Shelf);
+    }
+    bool inserted = AppendTab(win, tab);
+    ReportIf(!inserted);
     UpdateTabWidth(win);
     return tab;
 }
@@ -596,6 +594,8 @@ void TabsOnCloseWindow(MainWindow* win) {
     DeleteVecMembers(tabs);
     win->tabsCtrl->RemoveAllTabs();
     win->tabSelectionHistory->Reset();
+    win->homeSlide.reset();
+    win->shelf.reset();
     win->currentTabTemp = nullptr;
     win->ctrl = nullptr;
 }

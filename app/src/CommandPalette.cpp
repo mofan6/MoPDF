@@ -523,30 +523,12 @@ void CommandPaletteWnd::CollectStrings(MainWindow* mainWin) {
 
     int nTabs = mainWin->TabCount();
     int tabIdx = mainWin->GetTabIdx(currTab);
-    ctx.canCloseTabsToRight = tabIdx < (nTabs - 1);
-    ctx.canCloseTabsToLeft = false;
-    int nFirstDocTab = 0;
+    ctx.canCloseTabsToRight = ctx.canCloseTabsToLeft = false;
     for (int i = 0; i < nTabs; i++) {
         WindowTab* t = mainWin->GetTab(i);
-        if (t->IsAboutTab()) {
-            if (i > 0) {
-                logf("CommandPaletteWnd::CollectStrings: unexpected about tab at idx: %d out of %d\n", i, nTabs);
-                for (int j = 0; j < nTabs; j++) {
-                    if (!t->IsAboutTab()) {
-                        logf("i: %d path: %s\n", j, t->filePath ? t->filePath : "");
-                    }
-                }
-                ReportIf(i > 0);
-            }
-            nFirstDocTab = 1;
-            continue;
-        }
-        if (t == currTab) {
-            if (i > nFirstDocTab) {
-                ctx.canCloseTabsToLeft = true;
-            }
-            continue;
-        }
+        if (t == currTab || t->type == WindowTab::Type::About) continue;
+        if (i < tabIdx) ctx.canCloseTabsToLeft = true;
+        if (i > tabIdx) ctx.canCloseTabsToRight = true;
         ctx.canCloseOtherTabs = true;
     }
 
@@ -588,11 +570,7 @@ void CommandPaletteWnd::CollectStrings(MainWindow* mainWin) {
         for (WindowTab* tab : w->Tabs()) {
             ItemDataCP data;
             data.tab = tab;
-            if (tab->IsAboutTab()) {
-                tabs.Append(_TRA("Home"), data);
-                continue;
-            }
-            auto name = path::GetBaseNameTemp(tab->filePath);
+            auto name = tab->IsAboutTab() ? tab->GetTabTitle() : path::GetBaseNameTemp(tab->filePath);
             tabs.Append(name, data);
             if (tab == currTab) {
                 currTabIdx = tabs.Size() - 1;

@@ -14,6 +14,7 @@ struct WindowTab {
     enum class Type {
         None,
         About,
+        Shelf,
         Document,
     };
     Type type = Type::None;
@@ -85,6 +86,7 @@ struct WindowTab {
     WindowTab(MainWindow* win);
     ~WindowTab();
 
+    // Home and Bookshelf share the same non-document canvas.
     bool IsAboutTab() const;
 
     DisplayModel* AsFixed() const;

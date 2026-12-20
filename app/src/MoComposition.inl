@@ -25,8 +25,7 @@ struct Compositor {
                nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context))||FAILED(device.As(&dx)))return false;
         return SUCCEEDED(DCompositionCreateDevice(dx.Get(),IID_PPV_ARGS(&comp)));
     }
-    bool photo(IDCompositionVisual* visual,Surface& frame,bool transparent=false){
-        ComPtr<IDCompositionSurface> image;
+    bool upload(Surface& frame,bool transparent,ComPtr<IDCompositionSurface>& image){
         if(FAILED(comp->CreateSurface(frame.w,frame.h,DXGI_FORMAT_B8G8R8A8_UNORM,transparent?DXGI_ALPHA_MODE_PREMULTIPLIED:DXGI_ALPHA_MODE_IGNORE,&image)))return false;
         ComPtr<IDXGISurface> dx;
         POINT origin{};
@@ -38,7 +37,11 @@ struct Compositor {
             D3D11_BOX area{(UINT)origin.x,(UINT)origin.y,0,(UINT)origin.x+frame.w,(UINT)origin.y+frame.h,1};
             context->UpdateSubresource(tex.Get(),0,&area,frame.bits,frame.w*4,0);
         }
-        return SUCCEEDED(image->EndDraw())&&good&&SUCCEEDED(visual->SetContent(image.Get()));
+        return SUCCEEDED(image->EndDraw())&&good;
+    }
+    bool photo(IDCompositionVisual* visual,Surface& frame,bool transparent=false){
+        ComPtr<IDCompositionSurface> image;
+        return upload(frame,transparent,image)&&SUCCEEDED(visual->SetContent(image.Get()));
     }
 };
 // Never mutate a device used by a live visual from the warm-up thread.

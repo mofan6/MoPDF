@@ -23,3 +23,10 @@ constexpr const char* kLinkHideList = "<View,HideList>";
 void SetPromoString(const char*);
 
 void DrawHomePage(MainWindow* win, HDC hdc);
+void ShowBookShelf(MainWindow*);
+bool BookShelfAction(MainWindow*, const char* target, int x, int y, bool context = false);
+void BookShelfDrop(MainWindow*, StrVec&);
+bool BookShelfKey(MainWindow*, WPARAM key);
+bool BookShelfWheel(MainWindow*, WPARAM, LPARAM);
+void AddToBookShelf(MainWindow*, const char* path);
+void RefreshBookShelves();

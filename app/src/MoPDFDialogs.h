@@ -16,6 +16,7 @@ const char* Dialog_ChangeLanguge(HWND hwnd, const char* currLangCode);
 bool Dialog_CustomZoom(HWND hwnd, bool forChm, float* currZoomInOut);
 INT_PTR Dialog_Settings(HWND hwnd);
 bool Dialog_AddFavorite(HWND hwnd, const char* pageNo, AutoFreeStr& favName);
+bool Dialog_ShelfGroup(HWND hwnd, AutoFreeStr& name);
 
 enum class PrintRangeAdv {
     All = 0,

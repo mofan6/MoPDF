@@ -1804,14 +1804,9 @@ MainWindow* LoadDocumentFinish(LoadArgs* args) {
     ReportIf(openNewTab && args->forceReuse);
 
     if (win->IsCurrentTabAbout()) {
-        // TODO: probably need to do it when switching tabs
-        // invalidate the links on the Frequently Read page
-        DeleteVecMembers(win->staticLinks);
-        Rect rc = {};
-        // TODO: a hack, need a way to clear tooltips
-        win->infotip->Delete();
-        win->DeleteToolTip();
-        // there's no tab to reuse at this point
+        win->homeSlide.reset();
+        win->ResetHomeLinks();
+        // A reader must never overwrite the home or bookshelf tab.
         args->forceReuse = false;
     } else {
         if (openNewTab) {
@@ -2143,10 +2138,17 @@ void LoadModelIntoTab(WindowTab* tab) {
     if (!IsMainWindowValid(win)) {
         return;
     }
+    auto previous = win->currentTabTemp;
+    bool slide = previous && previous != tab && previous->IsAboutTab() && tab->IsAboutTab();
     CloseDocumentInCurrentTab(win, true, false);
-
     win->currentTabTemp = tab;
     win->ctrl = tab->ctrl;
+
+    // Only animate between the two home views. The reader buffer may still
+    // contain a document when reaching either of them from a document tab.
+    if (slide) Mo::stageHomeSlide(win);
+    else win->homeSlide.reset();
+    if (tab->IsAboutTab() || !win->staticLinks.IsEmpty()) win->ResetHomeLinks();
 
     if (win->AsChm()) {
         win->AsChm()->SetParentHwnd(win->hwndCanvas);
@@ -3850,8 +3852,9 @@ void SetCurrentLanguageAndRefreshUI(const char* langCode) {
         RebuildMenuBarForWindow(win);
         UpdateToolbarSidebarText(win);
         UpdateWindowRtlLayout(win);
-        if(win->tabsCtrl&&win->TabCount()&&win->GetTab(0)->IsAboutTab())
-            win->tabsCtrl->SetTextAndTooltip(0,Mo::local("Home","主页"),nullptr);
+        for (auto t : win->Tabs()) {
+            if (t->IsAboutTab()) win->tabsCtrl->SetTextAndTooltip(win->GetTabIdx(t), t->GetTabTitle(), nullptr);
+        }
         win->moHovered=-1;
         Mo::layoutDock(win);
         RedrawWindow(win->hwndFrame,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
@@ -4434,6 +4437,8 @@ static bool FrameOnKeydown(MainWindow* win, WPARAM key, LPARAM lp) {
         CancelDrag(win);
         return true;
     }
+    if (win->IsCurrentTabShelf() && !IsCtrlPressed() && !IsShiftPressed() &&
+        BookShelfKey(win, key)) return true;
 
     bool isCtrl = IsCtrlPressed();
     bool isShift = IsShiftPressed();
@@ -4533,6 +4538,7 @@ static WCHAR SingleCharLowerW(WCHAR c) {
 }
 
 static void OnFrameKeyEsc(MainWindow* win) {
+    if (BookShelfKey(win, VK_ESCAPE)) return;
     if (Mo::exitPen(win)) return;
     if (AbortFinding(win, true)) {
         return;
@@ -5501,6 +5507,10 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             OpenFile(win);
             break;
 
+        case CmdOpenShelf:
+            ShowBookShelf(win);
+            break;
+
         case CmdShowInFolder:
             ShowCurrentFileInFolder(win);
             break;
@@ -5918,22 +5928,21 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
 
         case CmdHelpOpenManual:
         case CmdHelpOpenKeyboardShortcuts: {
-            // The release source ships an empty manual.dat. Provide native, offline help.
-            if(!CanAccessDisk())break;
-            auto dir=GetNotImportantDataDirTemp();
-            if(!dir) break;
-            dir::CreateAll(dir);
-            auto guide=path::JoinTemp(dir,"MoPDF 阅读指南.pdf");
-            if(!file::Exists(guide)) {
-                LoadedDataResource resource;
-                if(!LockDataResource(401,&resource))break;
-                ByteSlice bytes={(u8*)resource.data,(size_t)resource.dataSize};
-                if(!file::WriteFile(guide,bytes))break;
+            if (!CanAccessDisk()) break;
+            auto root = GetNotImportantDataDirTemp();
+            LoadedDataResource resource;
+            if (!root || !LockDataResource(401, &resource)) break;
+            // A new guide gets a fresh cache entry without overwriting an open or annotated copy.
+            auto key = str::FormatTemp("guide-%08x", MurmurHash2(resource.data, resource.dataSize));
+            auto guide = path::JoinTemp(root, key, "MoPDF 阅读指南.pdf");
+            if (!file::Exists(guide)) {
+                ByteSlice bytes = {(u8*)resource.data, (size_t)resource.dataSize};
+                if (!dir::CreateForFile(guide) || !file::WriteFile(guide, bytes)) break;
             }
-            LoadArgs guideArgs(guide,win);
-            guideArgs.activateExisting=true;
-            auto reader=LoadDocument(&guideArgs);
-            if(reader && reader->ctrl)reader->ctrl->GoToPage(LOWORD(wp)==CmdHelpOpenManual?1:2,true);
+            LoadArgs guideArgs(guide, win);
+            guideArgs.activateExisting = true;
+            auto reader = LoadDocument(&guideArgs);
+            if (reader && reader->ctrl) reader->ctrl->GoToPage(cmdId == CmdHelpOpenManual ? 1 : 2, true);
             break;
         }
 
@@ -6151,6 +6160,13 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
 
         case CmdFavoriteToggle:
+            if (gPluginMode || !HasPermission(Perm::SavePreferences | Perm::DiskAccess)) break;
+            if (!gGlobalPrefs->showFavorites && !HasFavorites()) {
+                ShowTemporaryNotification(win->hwndCanvas, Mo::local(
+                    "No favorites yet. Press Ctrl + B while reading to add a page.",
+                    "收藏夹为空，阅读时按 Ctrl + B 收藏当前页"), 3000);
+                break;
+            }
             ToggleFavorites(win);
             break;
 
@@ -6608,6 +6624,7 @@ LRESULT CALLBACK WndProcMoPDFFrame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_MOUSEWHEEL:
         case WM_MOUSEHWHEEL:
+            if (win && msg == WM_MOUSEWHEEL && BookShelfWheel(win, wp, lp)) return 0;
             if (!win || !win->IsDocLoaded()) {
                 break;
             }

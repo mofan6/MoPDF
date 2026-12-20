@@ -8,6 +8,7 @@ void LoadModelIntoTab(WindowTab*);
 
 void CreateTabbar(MainWindow*);
 WindowTab* AddTabToWindow(MainWindow* win, WindowTab* tab);
+void SelectShelfTab(MainWindow*);
 void TabsOnCloseWindow(MainWindow*);
 void TabsOnChangedDoc(MainWindow*);
 void TabsSelect(MainWindow* win, int tabIndex);

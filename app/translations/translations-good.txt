@@ -15342,7 +15342,7 @@ bs:F&avoriti
 by:З&акладкі
 ca:Pr&eferits
 ca-xv:P&referits
-cn:收藏夹(&A)
+cn:收藏(&A)
 co:&Favuriti
 cy:&Ffefrynnau
 cz:&Oblíbené položky

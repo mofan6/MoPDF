@@ -1,7 +1,7 @@
-[![MoPDF 1.2.1 · 无缝阅读、跨页截图和打印预览](docs/images/cover.png)](docs/images/home.png)
+[![MoPDF 1.2.2 · 按 Ctrl + E 打开书架，按分组整理文档和文件夹](docs/images/cover.png)](docs/images/shelf.png)
 
 <p align="center">
-  <strong><a href="https://github.com/mofan6/MoPDF/releases/tag/v1.2.1">下载 MoPDF</a></strong>
+  <strong><a href="https://github.com/mofan6/MoPDF/releases/tag/v1.2.2">下载 MoPDF</a></strong>
   &nbsp; · &nbsp; <a href="docs/guide.md">图文手册</a>
   &nbsp; · &nbsp; <a href="app/docs/MoPDF-Guide.pdf">离线指南</a>
   &nbsp; · &nbsp; <a href="https://github.com/mofan6/MoPDF/issues">反馈问题</a>
@@ -16,15 +16,15 @@
 
 </details>
 
-## 下载 1.2.1
+## 下载 1.2.2
 
-[本版更新](https://github.com/mofan6/MoPDF/releases/tag/v1.2.1)　单页连续阅读可以去掉页间留白，底部工具栏可拖动、收起。按 <kbd>Ctrl + Shift + C</kbd> 跨页截图，按 <kbd>Ctrl + P</kbd> 查看打印效果。
+[本版更新](https://github.com/mofan6/MoPDF/releases/tag/v1.2.2)　按 <kbd>Ctrl + E</kbd> 打开书架，把常用文档和文件夹拖进去，按分组整理。阅读时书架会在同一窗口打开，关闭书架标签就能接着读。
 
 | Windows 设备 | 安装版 · EXE | 便携版 · ZIP |
 | :--- | :--- | :--- |
-| **x64**　大多数 Intel 和 AMD 电脑 | [下载 64 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.1/MoPDF-1.2.1-64-install.exe?v=8c55ca5d8c5a) 21.93 MiB | [下载 64 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.1/MoPDF-1.2.1-64.zip?v=e2b512ee50c3) 20.44 MiB |
-| **x86**　32 位 Windows | [下载 32 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.1/MoPDF-1.2.1-install.exe?v=026c350b8487) 20.53 MiB | [下载 32 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.1/MoPDF-1.2.1.zip?v=ee2398b9a8ce) 19.61 MiB |
-| **ARM64**　骁龙等 Arm 设备 | [下载 ARM64 安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.1/MoPDF-1.2.1-arm64-install.exe?v=b5979adb6815) 20.18 MiB | [下载 ARM64 便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.1/MoPDF-1.2.1-arm64.zip?v=b2ae195091aa) 19.31 MiB |
+| **x64**　大多数 Intel 和 AMD 电脑 | [下载 64 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-64-install.exe?v=67ce9eaa7097) 21.97 MiB | [下载 64 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-64.zip?v=106dbe18ae99) 20.49 MiB |
+| **x86**　32 位 Windows | [下载 32 位安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-install.exe?v=6834d5052f34) 20.56 MiB | [下载 32 位便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2.zip?v=2ca8be1d9290) 19.65 MiB |
+| **ARM64**　骁龙等 Arm 设备 | [下载 ARM64 安装版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-arm64-install.exe?v=01707e4b738a) 20.21 MiB | [下载 ARM64 便携版](https://github.com/mofan6/MoPDF/releases/download/v1.2.2/MoPDF-1.2.2-arm64.zip?v=475054f9232d) 19.35 MiB |
 
 安装版默认勾选常用文档格式关联，应用关联时会请求管理员权限。便携版解压后，双击 `MoPDF.exe` 即可使用。阅读指南和界面字体已内置。
 

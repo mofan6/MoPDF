@@ -318,7 +318,7 @@ void TabsCtrl::Paint(HDC hdc, const RECT& rc) {
         text.Width -= DpiScale(hwnd, 32) + r.dx;
         if (text.Width <= 0) return;
         if (!rtl && text.Width > DpiScale(hwnd, 74)) {
-            wchar_t mark[] = {(wchar_t)(ti->isPinned ? 0xe80f : 0xe8a5), 0};
+            wchar_t mark[] = {ti->icon, 0};
             Gdiplus::RectF icon(text.X-3, text.Y, em+6.f, text.Height);
             if (!Mo::tabInk(gfx, mark, icon, em, ink, 6)) {
                 Font fallback(L"Segoe MDL2 Assets", (float)em, Gdiplus::FontStyleRegular, UnitPixel);
@@ -753,17 +753,15 @@ void TabsCtrl::SetTextAndTooltip(int idx, const char* text, const char* tooltip)
 UINT_PTR TabsCtrl::RemoveTab(int idx) {
     ReportIf(idx < 0);
     ReportIf(idx >= TabCount());
+    int selectedTab = GetSelected();
     BOOL ok = TabCtrl_DeleteItem(hwnd, idx);
     ReportIf(!ok);
     TabInfo* tab = tabs[idx];
     UINT_PTR userData = tab->userData;
     tabs.RemoveAt(idx);
     delete tab;
-    int selectedTab = GetSelected();
     if (idx < selectedTab) {
         SetSelected(selectedTab - 1);
-    } else if (idx == selectedTab) {
-        SetSelected(0);
     }
     LayoutTabs();
     TabsCtrlUpdateAfterChangingTabsCount(this);

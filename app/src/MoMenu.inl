@@ -46,6 +46,8 @@ static int menuIcon(int cmd,int group){
         case CmdGoToNextPage:return 0xe72a;
         case CmdGoToPrevPage:return 0xe72b;
         case CmdFavoriteAdd:return 0xe734;
+        case CmdFavoriteToggle:return 0xe728;
+        case CmdOpenShelf:return 0xe8f1;
         case CmdCopySelection:case CmdCopyFilePath:return 0xe8c8;
         case CmdDeleteFile:return 0xe74d;
         case CmdCommandPalette:return 0xe713;
@@ -135,11 +137,15 @@ struct MenuSlide {
         start=nowMs();return true;
     }
 };
+float shelfSortWidth(){
+    return cn()||str::Eq(trans::GetCurrentLangCode(),"tw")?158.f:184.f;
+}
 struct Flyout {
     HWND h=nullptr,owner=nullptr;MainWindow* win=nullptr;
     HWND field=nullptr;
     int fieldWidth=0,fieldHeight=0;
     int mode=0,ax=0,ay=0,x=0,y=0,answer=0,hot=-1,down=-1;bool done=false;
+    bool dropdown()const{return mode==3||mode==shelfSortMenu||mode==shelfGroupMenu||mode==shelfItemMenu;}
     float s=1,offset=0,total=0,view=0,drag=-1;
     ScrollInk rail;
     ScrollSpan span()const{return ScrollSpan(view,view,total,offset);}
@@ -188,7 +194,9 @@ struct Flyout {
             MenuEntry e;e.cmd=(int)item.wID;e.sub=item.hSubMenu;e.divider=(item.fType&MFT_SEPARATOR)!=0;
             e.hasArrow=e.sub||(root&&e.cmd==CmdFileAssociations);
             e.checked=item.fState&MFS_CHECKED;e.disabled=(item.fState&MFS_DISABLED)||e.divider;
-            if(mode==5){
+            if(mode==shelfGroupMenu){
+                e.icon=e.cmd==1?0xe70f:0xe74d;
+            }else if(mode==5){
                 switch(e.cmd){
                     case WM_UNDO:e.icon=0xe7a7;break;
                     case WM_CUT:e.icon=0xe8c6;break;
@@ -210,7 +218,11 @@ struct Flyout {
         if(entries.empty()){done=true;return;}
         MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromPoint({ax,ay},MONITOR_DEFAULTTONEAREST),&mi);
         RECT work=mi.rcWork;int margin=px(8*s);
-        int width=std::min((int)(work.right-work.left)-margin*2,px((root?238:(mode==2||mode==3||mode==5||mode==penMenu)?224:315)*s));
+        float preferredWidth=root?238.f:315.f;
+        if(mode==shelfSortMenu)preferredWidth=shelfSortWidth();
+        else if(mode==shelfGroupMenu)preferredWidth=shelfSortWidth()+18;
+        else if(mode==2||mode==3||mode==5||mode==penMenu||mode==shelfItemMenu)preferredWidth=224;
+        int width=std::min((int)(work.right-work.left)-margin*2,px(preferredWidth*s));
         int height=std::min((int)(work.bottom-work.top)-margin*2,px((total+60)*s));
         if(mode==3){
             if(fieldWidth>0)width=std::min(width,std::max(px(166*s),fieldWidth));
@@ -243,10 +255,11 @@ struct Flyout {
         if(field&&total>view){
             for(const auto& e:entries)if(e.checked)offset=std::clamp(e.y+e.height/2-view/2,0.f,total-view);
         }
-        x=std::clamp(ax,(int)work.left+margin,(int)work.right-margin-width);
+        x=std::clamp(mode==shelfSortMenu?ax-width:ax,(int)work.left+margin,(int)work.right-margin-width);
         y=std::clamp(preferredY,(int)work.top+margin,(int)work.bottom-margin-height);
         SetWindowPos(h,HWND_TOP,x,y,width,height,SWP_NOACTIVATE);
         mountGlass(h,owner);
+        if(auto host=hostFor(h))host->dropdown=dropdown();
         ShowWindow(h,SW_SHOWNOACTIVATE);InvalidateRect(h,nullptr,FALSE);UpdateWindow(h);
         if(!initial&&slide.oldInk.dc){
             if(!captureInk(slide.newInk)||!slide.begin(h,owner,back,s)||!Mo::animate(h,pulse))
@@ -408,7 +421,7 @@ struct Flyout {
               int id=field?GetDlgCtrlID(field):0;
               int glyph=stack.size()>1?0xe72b:field&&GetPropW(field,L"Mo.PrintField")?0xe749:annotationColor(id)?0xe790:
                         (id>=annAlign&&id<=annOpacity)||mode==5||mode==penMenu?0xe70f:id==IDC_DEFAULT_LAYOUT?0xe8a5:
-                        mode==2||mode==3?0xe71e:mode==4?0xe737:0xe8a5;
+                        mode==shelfGroupMenu?0xe8b7:mode==shelfSortMenu?0xe8cb:mode==2||mode==3?0xe71e:mode==4?0xe737:0xe8a5;
               box(g,14,11,28,28,9,active());symbol(g,glyph,28,25,14,violet());
           }
         text(g,stack.back().title.c_str(),51,0,W-96,49,root?17.f:14.f,fg(),true,false,root);
@@ -499,7 +512,7 @@ static int runFlyout(MainWindow* win,HWND owner,HMENU menu,int x,int y,int mode,
     if(mode==4)title=ui("&Window","窗口","Window");
     f.stack.push_back({menu,title?title:mode==1?L"MoPDF":mode==2?(ui("Zoom","缩放","Zoom")):(ui("&Options","快捷操作","Actions"))});
     f.h=surfaceWnd(f.owner,L"MoPDF.Menu",flyoutProc,&f,x,y,1,1,WS_EX_LAYERED);
-    if(!f.h)return TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,x,y,0,f.owner,nullptr);
+    if(!f.h)return TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|(mode==shelfSortMenu?TPM_RIGHTALIGN:0),x,y,0,f.owner,nullptr);
     f.show(true);SetCapture(f.h);
     if(mnemonic&&!f.done)f.key((int)towupper(mnemonic));
     MSG msg{};
@@ -519,7 +532,7 @@ static int runFlyout(MainWindow* win,HWND owner,HMENU menu,int x,int y,int mode,
     f.slide.end(f.h);
     if(GetCapture()==f.h)ReleaseCapture();
     if(IsWindow(f.h)){
-        if(mode!=3&&(f.answer==CmdOptions||f.answer==CmdCommandPalette||f.answer==CmdZoomCustom||f.answer==CmdFileAssociations)){
+        if(!f.dropdown()&&(f.answer==CmdOptions||f.answer==CmdCommandPalette||f.answer==CmdZoomCustom||f.answer==CmdFileAssociations)){
             fromButton(owner,ClientRect(f.h).dx/f.s-22,32,8);
             if(auto d=depthOf(owner))d->holdUntil=nowMs()+750;
         }
@@ -527,8 +540,8 @@ static int runFlyout(MainWindow* win,HWND owner,HMENU menu,int x,int y,int mode,
     }
     return f.answer;
 }
-int popup(MainWindow* win,HMENU menu,int x,int y,int mode,wchar_t accelerator){
-    return runFlyout(win,win->hwndFrame,menu,x,y,mode,nullptr,accelerator);
+int popup(MainWindow* win,HMENU menu,int x,int y,int mode,wchar_t accelerator,const wchar_t* title){
+    return runFlyout(win,win->hwndFrame,menu,x,y,mode,title,accelerator);
 }
 // Hand editing back to the original HWND. This preserves the control's
 // undo buffer, validation, input method and password restrictions.

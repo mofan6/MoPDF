@@ -222,10 +222,12 @@ ACCEL gBuiltInAccelerators[] = {
 
     {FCONTROL | FVIRTKEY, 'A', CmdSelectAll},
     {FCONTROL | FVIRTKEY, 'B', CmdFavoriteAdd},
+    {FSHIFT | FCONTROL | FVIRTKEY, 'B', CmdFavoriteToggle},
     {FCONTROL | FVIRTKEY, 'C', CmdCopySelection},
     {FSHIFT | FCONTROL | FVIRTKEY, 'C', CmdCaptureRegion},
     {FCONTROL | FVIRTKEY, VK_INSERT, CmdCopySelection},
     {FCONTROL | FVIRTKEY, 'D', CmdProperties},
+    {FCONTROL | FVIRTKEY, 'E', CmdOpenShelf},
     {FCONTROL | FVIRTKEY, 'F', CmdFindFirst},
     {FCONTROL | FVIRTKEY, 'G', CmdGoToPage},
     {FVIRTKEY, 'G', CmdGoToPage},

@@ -1,6 +1,6 @@
-# MoPDF 1.2.1 · Windows x64、x86 与 ARM64
+# MoPDF 1.2.2 · Windows x64、x86 与 ARM64
 
-当前版本修改于 2026-12-18。上游项目及第三方组件保留各自版权。发布或再分发时，请一并提供对应源代码和许可文本。
+当前版本修改于 2026-12-20。上游项目及第三方组件保留各自版权。发布或再分发时，请一并提供对应源代码和许可文本。
 
 ## 界面字体
 
@@ -74,6 +74,8 @@ Python 构建使用 zlib 无损压缩界面字体、翻译表、许可汇总和�
 - 独立构建未签名。保留上游代码和许可证。无需安装 Moect 或 Web 前端依赖。
 
 ## 主要改动
+
+- 1.2.2 新增书架。MoShelf.inl 负责分组和目录浏览，MoShelfView.inl 绘制书卡，MoHomeScene.inl 合成主页和书架之间的切换动画。阅读文档时，Tabs.cpp 在当前窗口复用书架标签。
 
 - src/MoHome.inl 和 src/MoLibrary.inl 负责原生 GDI+ 绘图、启动动效和文档记录列表。CanvasAboutUI.cpp 处理交互，Canvas.cpp 管理按需重绘。
 - Motion 的 cubicBezier 求解函数及 easeOut 控制点移植为 C++。浅色卡片描边、背景与弱填充采用 WPF UI 主题资源中的颜色值。未引入 Web 前端或 .NET 桌面运行库。

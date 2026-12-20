@@ -31,6 +31,43 @@ void paletteRow(HWND h,HDC dc,const RECT& rc,const wchar_t* label,const wchar_t*
     }
     BitBlt(dc,rc.left,rc.top,width,height,buffer.GetDC(),0,0,SRCCOPY);
 }
+// Replace only the native EDIT caret bitmap. Windows still owns its position,
+// blinking, selection and IME handling; it releases the caret on focus loss.
+static void shelfCaret(HWND edit,HBITMAP image){
+    GUITHREADINFO info{sizeof(info)};
+    POINT pos{};
+    if(GetFocus()!=edit||!GetGUIThreadInfo(GetCurrentThreadId(),&info)||info.hwndCaret!=edit||
+       !GetCaretPos(&pos)||!CreateCaret(edit,image,0,0))return;
+    SetCaretPos(pos.x,pos.y);
+    ShowCaret(edit);
+}
+static LRESULT CALLBACK shelfCaretProc(HWND edit,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data){
+    if(m==WM_NCDESTROY)RemoveWindowSubclass(edit,shelfCaretProc,id);
+    auto result=DefSubclassProc(edit,m,w,l);
+    if(m==WM_SETFOCUS)shelfCaret(edit,(HBITMAP)data);
+    if(m==WM_NCDESTROY)DeleteObject((HBITMAP)data);
+    return result;
+}
+static void styleShelfCaret(HWND edit,int line,float s){
+    HIGHCONTRASTW hc{sizeof(hc)};
+    UINT systemWidth=1;
+    if(!SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)||(hc.dwFlags&HCF_HIGHCONTRASTON)||
+       !SystemParametersInfoW(SPI_GETCARETWIDTH,0,&systemWidth,0)||systemWidth>20)return;
+    int width=std::max((int)systemWidth,px(1.45f*s)),pad=std::max(1,px(1.5f*s));
+    if(line<=2*pad)return;
+    // Win32 XORs the bitmap with the edit background. Transparent ends keep
+    // the stroke centered in the text line without shifting the IME anchor.
+    std::vector<DWORD> pixels(width*line);
+    const auto& c=colors();
+    for(int y=pad;y<line-pad;y++){
+        unsigned color=blend(c.tile,c.accent,(y==pad||y==line-pad-1)?145:255);
+        std::fill_n(pixels.data()+y*width,width,color^c.tile);
+    }
+    HBITMAP image=CreateBitmap(width,line,1,32,pixels.data());
+    if(!image)return;
+    if(!SetWindowSubclass(edit,shelfCaretProc,79,(DWORD_PTR)image)){DeleteObject(image);return;}
+    shelfCaret(edit,image);
+}
 // Preserve native editing, selection, composition and the insertion point.
 static LRESULT CALLBACK fieldProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR palette){
     bool note=GetDlgCtrlID(h)==annContents;
@@ -118,6 +155,8 @@ struct PropertyScroll {
 };
 struct DialogSkin {
     HWND h=nullptr;bool modal=false,custom=false,hover=false,palette=false,language=false;
+    HWND shelfEdit=nullptr;
+    Rect shelfBox;
     bool tool=false,about=false,largeText=false;
     int hotLink=-1;
     HoverTrack links;
@@ -209,7 +248,12 @@ struct DialogSkin {
         for(HWND c=GetWindow(h,GW_CHILD);c;c=GetWindow(c,GW_HWNDNEXT)){
             if(!(GetWindowLongW(c,GWL_STYLE)&WS_VISIBLE)&&!GetPropW(c,L"Mo.Group"))continue;
             wchar_t name[64]{};GetClassNameW(c,name,64);Rect r=MapRectToWindow(WindowRect(c),HWND_DESKTOP,h);
-            if(!palette&&!lstrcmpiW(name,L"Edit")){
+            if(c==shelfEdit){
+                bool focus=GetFocus()==c;
+                float x=shelfBox.x/s,y=shelfBox.y/s,w=shelfBox.dx/s,height=shelfBox.dy/s;
+                if(focus)box(g,x-3,y-3,w+6,height+6,14,violet(dark()?25:18));
+                box(g,x,y,w,height,11,tile(),focus?violet(160):fg(43));
+            }else if(!palette&&!lstrcmpiW(name,L"Edit")){
                 bool focus=GetFocus()==c;
                 box(g,r.x/s-5,r.y/s-4,r.dx/s+10,r.dy/s+8,8,tile(),focus?violet(182):rule());
             }
@@ -498,6 +542,17 @@ static LRESULT CALLBACK dialogProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,D
                 if(left||right)return left?HTLEFT:HTRIGHT;
             }
         }
+        // The padded area of the group field should be just as clickable as the text.
+        if(a->shelfEdit&&(m==WM_LBUTTONDOWN||m==WM_LBUTTONDBLCLK||m==WM_SETCURSOR)){
+            POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+            if(m==WM_SETCURSOR){GetCursorPos(&pt);ScreenToClient(h,&pt);}
+            if(a->shelfBox.Contains(pt.x,pt.y)){
+                if(m==WM_SETCURSOR){SetCursor(LoadCursorW(nullptr,IDC_IBEAM));return TRUE;}
+                MapWindowPoints(h,a->shelfEdit,&pt,1);
+                auto r=ClientRect(a->shelfEdit);
+                return SendMessageW(a->shelfEdit,m,w,MAKELPARAM(std::clamp((int)pt.x,0,r.dx-1),r.dy/2));
+            }
+        }
         auto close=[&](){return GET_X_LPARAM(l)>ClientRect(h).dx-DpiScale(h,46)&&GET_Y_LPARAM(l)<DpiScale(h,50);};
         if(m==WM_MOUSEMOVE||m==WM_MOUSELEAVE){
             bool over=m==WM_MOUSEMOVE&&close();
@@ -589,6 +644,7 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
     }
     a->language=modal&&GetDlgItem(h,IDC_CHANGE_LANG_LANG_LIST);
     a->custom=a->language||(modal&&!(style&WS_THICKFRAME)&&!IsUIRtl());
+    auto shelfEdit=(HWND)RemovePropW(h,L"Mo.ShelfGroup");
     auto pos=WindowRect(h),body=ClientRect(h);float s=scale(h);HWND owner=host?host:GetWindow(h,GW_OWNER);
     if(a->annotations){
         a->font=CreateFontW(-px(14*s),0,0,0,FW_MEDIUM,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,uiFace);
@@ -597,7 +653,7 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
     else if(GetDlgItem(h,IDC_MO_SAVE_AS))a->glyph=0xe74e;
     else if(GetDlgItem(h,IDC_FIND_EDIT))a->glyph=0xe721;
     else if(GetDlgItem(h,IDC_GOTO_PAGE_EDIT))a->glyph=0xe8a5;
-    else if(GetDlgItem(h,IDC_FAV_NAME_EDIT))a->glyph=0xe734;
+    else if(GetDlgItem(h,IDC_FAV_NAME_EDIT))a->glyph=shelfEdit?0xe8f4:0xe734;
     else if(GetDlgItem(h,IDC_GET_PASSWORD_EDIT))a->glyph=0xe72e;
     else if(GetDlgItem(h,IDC_DEFAULT_LAYOUT))a->glyph=0xe713;
     else if(GetDlgItem(h,IDC_DEFAULT_ZOOM))a->glyph=0xe71e;
@@ -608,11 +664,14 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
         int height=px(body.dy*stretch)+top+pad;
         MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&mi);
         RECT work=mi.rcWork;
-        if(a->language){
+        if(shelfEdit){
+            width=px(388*s);
+            height=px(208*s);
+        }else if(a->language){
             width=std::min(px(450*s),(int)(work.right-work.left-24));
             height=std::min(px(550*s),(int)(work.bottom-work.top-24));
         }
-        if(!a->language&&height>work.bottom-work.top-12&&body.dy>0){
+        if(!shelfEdit&&!a->language&&height>work.bottom-work.top-12&&body.dy>0){
             stretch=std::max(1.03f,(work.bottom-work.top-14-top-pad)/(float)body.dy);
             height=px(body.dy*stretch)+top+pad;
         }
@@ -628,7 +687,12 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
             SetWindowLongW(h,GWL_EXSTYLE,ex);
             SetWindowPos(h,nullptr,x,y,width,height,SWP_NOACTIVATE|SWP_NOZORDER|SWP_FRAMECHANGED);
             pos=WindowRect(h);
-            a->font=CreateFontW(-px(13*s),0,0,0,FW_MEDIUM,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,uiFace);
+            a->font=CreateFontW(-px((shelfEdit?14:13)*s),0,0,0,FW_MEDIUM,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,uiFace);
+            if(shelfEdit){
+                a->shelfEdit=shelfEdit;
+                int inset=px(22*s);
+                a->shelfBox=Rect(inset,px(91*s),width-2*inset,px(41*s));
+            }
         }
     }
     HWND main=(HWND)GetPropW(h,L"Mo.Palette");
@@ -690,14 +754,37 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
                     if(rr.y>=top)cy=rr.y+(rr.dy-r.dy)/2;
                 }
             }
-            SetWindowPos(c,nullptr,r.x+dx,cy,r.dx,ht,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW|(edit?SWP_FRAMECHANGED:0));
+            int left=r.x+dx;
+            if(a->shelfEdit){
+                auto field=a->shelfBox;
+                left=field.x;r.dx=field.dx;
+                if(c==a->shelfEdit){
+                    HDC dc=GetDC(c);
+                    auto original=SelectObject(dc,a->font);
+                    TEXTMETRICW tm{};
+                    ht=GetTextMetricsW(dc,&tm)?(int)tm.tmHeight:px(19*s);
+                    SelectObject(dc,original);ReleaseDC(c,dc);
+                    cy=field.y+(field.dy-ht)/2;
+                    int padX=px(13*s);
+                    left+=padX;r.dx-=2*padX;
+                }else if(button){
+                    int slot=GetDlgCtrlID(c)==IDOK?2:1;
+                    r.dx=px(84*s);ht=px(36*s);cy=px(152*s);
+                    left=field.x+field.dx-slot*r.dx-(slot-1)*px(9*s);
+                }else{cy=px(64*s);ht=px(22*s);}
+            }
+            SetWindowPos(c,nullptr,left,cy,r.dx,ht,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW|(edit?SWP_FRAMECHANGED:0));
             if(combo||edit)SendMessageW(c,WM_SETFONT,(WPARAM)a->font,TRUE);
+            if(c==a->shelfEdit){
+                SendMessageW(c,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
+                styleShelfCaret(c,ht,s);
+            }
             if(combo&&(GetWindowLongW(c,GWL_STYLE)&3)==CBS_DROPDOWNLIST){
                 int old=WindowRect(c).dy;
                 SendMessageW(c,CB_SETITEMHEIGHT,(WPARAM)-1,px(24*s));
                 SetWindowPos(c,nullptr,r.x+dx,cy+(old-WindowRect(c).dy)/2,0,0,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOSIZE);
             }
-            if(edit)roundWindow(c,4);
+            if(edit&&c!=a->shelfEdit)roundWindow(c,4);
             if(combo&&GetFocus()!=c&&GetParent(GetFocus())!=c)
                 SendMessageW(c,CB_SETEDITSEL,0,MAKELPARAM(-1,0));
             if(group&&(GetWindowLongW(c,GWL_STYLE)&WS_VISIBLE)){ShowWindow(c,SW_HIDE);SetPropW(c,L"Mo.Group",(HANDLE)1);continue;}

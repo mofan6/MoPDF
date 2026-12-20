@@ -692,6 +692,7 @@ struct TabInfo;
 struct TabInfo {
     char* text = nullptr;
     char* tooltip = nullptr;
+    wchar_t icon = 0xe8a5;
     bool isPinned = false;
     bool canClose = true; // TODO: same as !isPinned?
     UINT_PTR userData = 0;

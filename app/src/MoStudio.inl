@@ -238,30 +238,16 @@ template<size_t N>struct HoverItems {
     }
     HoverItems(){for(auto& a:items)a.duration=135;}
 };
-// Both ends are row offsets. Drawing adds the resting height after interpolation.
-struct BookmarkBar {
-    struct Span {float top,bottom;};
-    Span from{};
-    float target=0;
-    double start=0;
-    static constexpr double duration=320;
-    bool running(double now)const{return start&&now-start<duration;}
-    Span at(double now)const{
-        if(!running(now))return {target,target};
-        // FlClash v0.8.99 sidebar timing: reach in 60%, release after 35%.
-        double t=(now-start)/duration;
-        float lead=cubicEase(t/.60,.215,.61,.355,1);
-        float trail=cubicEase((t-.35)/.65,.645,.045,.355,1);
-        // On a reversal inside the stretched span both ends can retract immediately.
-        return {from.top+(target-from.top)*(target>from.bottom?trail:lead),
-                from.bottom+(target-from.bottom)*(target<from.top?trail:lead)};
-    }
-    void move(float y,bool stretch,double now){
-        from=stretch?at(now):Span{y,y};
-        target=y;
-        start=stretch?now:0;
-    }
-};
+BookmarkBar::Span BookmarkBar::at(double now)const{
+    if(!running(now))return {target,target};
+    // FlClash v0.8.99 sidebar timing: reach in 60%, release after 35%.
+    double t=(now-start)/duration;
+    float lead=cubicEase(t/.60,.215,.61,.355,1);
+    float trail=cubicEase((t-.35)/.65,.645,.045,.355,1);
+    // On a reversal inside the stretched span both ends can retract immediately.
+    return {from.top+(target-from.top)*(target>from.bottom?trail:lead),
+            from.bottom+(target-from.bottom)*(target<from.top?trail:lead)};
+}
 struct Surface {
     HDC dc=nullptr;HBITMAP bmp=nullptr;HGDIOBJ prev=nullptr;DWORD* bits=nullptr;int w=0,h=0;
     gp::Bitmap* baked=nullptr;

@@ -41,9 +41,16 @@ void paintDocumentScroll(MainWindow*, HDC);
 int scrollTrackPos(HWND, int axis, int nativePosition);
 void layoutDock(MainWindow*);
 void hoverHome(MainWindow*,int);
-void paintHomeHover(MainWindow*,HDC dc=nullptr);
+void stageHomeSlide(MainWindow*);
+bool homeHit(MainWindow*,int& x,int& y);
+bool drawHomeSlide(MainWindow*,HDC,bool);
+void presentHome(MainWindow*,HDC dc=nullptr);
 void mountOutline(LabelWithCloseWnd*,HWND);
-int popup(MainWindow*,HMENU,int,int,int kind=0,wchar_t accelerator=0);
+constexpr int shelfSortMenu = 7; // anchored at the lower right of the sort button
+constexpr int shelfGroupMenu = 8;
+constexpr int shelfItemMenu = 9;
+float shelfSortWidth();
+int popup(MainWindow*,HMENU,int,int,int kind=0,wchar_t accelerator=0,const wchar_t* title=nullptr);
 void prepareTheme(HWND frame);
 int propertyViewport(HWND,HDC,int top,int bottom,int height);
 void propertyRow(HDC,HWND,const char*,const char*,RECT,RECT,bool path,bool shaded);

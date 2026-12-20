@@ -1073,9 +1073,16 @@ static INT_PTR CALLBACK Dialog_AddFav_Proc(HWND hDlg, UINT msg, WPARAM wp, LPARA
         if (UseDarkModeLib()) {
             DarkMode::setDarkWndSafe(hDlg);
         }
-        HwndSetText(hDlg, _TRA("Add Favorite"));
-        TempStr s = str::FormatTemp(_TRA("Add page %s to favorites with (optional) name:"), data->pageNo);
-        HwndSetDlgItemText(hDlg, IDC_ADD_PAGE_STATIC, s);
+        if (data->pageNo) {
+            HwndSetText(hDlg, _TRA("Add Favorite"));
+            HwndSetDlgItemText(hDlg, IDC_ADD_PAGE_STATIC,
+                               str::FormatTemp(_TRA("Add page %s to favorites with (optional) name:"), data->pageNo));
+        } else {
+            SetPropW(hDlg, L"Mo.ShelfGroup", GetDlgItem(hDlg, IDC_FAV_NAME_EDIT));
+            HwndSetText(hDlg, data->favName ? Mo::local("Rename group", "重命名分组") : Mo::local("New group", "新建分组"));
+            HwndSetDlgItemText(hDlg, IDC_ADD_PAGE_STATIC, Mo::local("Group name", "分组名称"));
+            SendDlgItemMessageW(hDlg, IDC_FAV_NAME_EDIT, EM_SETLIMITTEXT, 48, 0);
+        }
         HwndSetDlgItemText(hDlg, IDOK, _TRA("OK"));
         HwndSetDlgItemText(hDlg, IDCANCEL, _TRA("Cancel"));
         if (data->favName) {
@@ -1093,6 +1100,10 @@ static INT_PTR CALLBACK Dialog_AddFav_Proc(HWND hDlg, UINT msg, WPARAM wp, LPARA
         if (IDOK == cmd) {
             char* name = HwndGetTextTemp(GetDlgItem(hDlg, IDC_FAV_NAME_EDIT));
             str::TrimWSInPlace(name, str::TrimOpt::Both);
+            if (!data->pageNo && str::IsEmpty(name)) {
+                HwndSetFocus(GetDlgItem(hDlg, IDC_FAV_NAME_EDIT));
+                return TRUE;
+            }
             if (!str::IsEmpty(name)) {
                 str::ReplaceWithCopy(&data->favName, name);
             } else {
@@ -1113,18 +1124,26 @@ static INT_PTR CALLBACK Dialog_AddFav_Proc(HWND hDlg, UINT msg, WPARAM wp, LPARA
 // returns true if the user wants to add a favorite.
 // favName is the name the user wants the favorite to have
 // (passing in a non-nullptr favName will use it as default name)
-bool Dialog_AddFavorite(HWND hwnd, const char* pageNo, AutoFreeStr& favName) {
+static bool Dialog_EditName(HWND hwnd, const char* pageNo, AutoFreeStr& favName) {
     Dialog_AddFav_Data data;
     data.pageNo = str::Dup(pageNo);
     data.favName = str::Dup(favName);
 
     INT_PTR res = CreateDialogBox(IDD_DIALOG_FAV_ADD, hwnd, Dialog_AddFav_Proc, (LPARAM)&data);
-    if (IDCANCEL == res) {
+    if (IDOK != res) {
         return false;
     }
 
     favName.SetCopy(data.favName);
     return true;
+}
+
+bool Dialog_AddFavorite(HWND hwnd, const char* pageNo, AutoFreeStr& favName) {
+    return Dialog_EditName(hwnd, pageNo, favName);
+}
+
+bool Dialog_ShelfGroup(HWND hwnd, AutoFreeStr& name) {
+    return Dialog_EditName(hwnd, nullptr, name);
 }
 
 // Route application prompts through the same dialog dispatch as reading settings.

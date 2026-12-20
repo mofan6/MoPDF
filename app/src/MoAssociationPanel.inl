@@ -1,4 +1,5 @@
 // MoPDF file association picker. Checking a tile is reversible until Apply or OK.
+#include "MoFormatIcons.h"
 namespace Mo {
 static HWND associationWindow=nullptr;
 
@@ -12,7 +13,7 @@ struct AssociationPanel {
     Mask selected=saved.registered, available=Assoc::available(IsEnginePsAvailable())|selected;
     Mask groups[Assoc::Groups]{};
     gp::RectF rects[items]{};
-    std::unique_ptr<gp::Bitmap> icons[Assoc::count];
+    Assoc::FormatIcons icons;
     int group=0,hot=-1,down=-1,focus=-1;
     bool keyboard=false,refresh=false;
     enum Notice { Hint, Applying, Applied, Confirm, Locked, Cancelled, Failed, LaunchFailed } notice=Hint;
@@ -180,21 +181,6 @@ struct AssociationPanel {
         }
         InvalidateRect(h,nullptr,FALSE);
     }
-    // Read the PNG frame from the same multiresolution icon Explorer uses.
-    // Decode once per visible format and preserve the straight alpha channel.
-    gp::Bitmap* icon(int i,int size){
-        auto& image=icons[i];
-        if(image)return image.get();
-        HMODULE module=GetModuleHandleW(nullptr);
-        HRSRC dir=FindResourceW(module,MAKEINTRESOURCEW(Assoc::types[i].icon),RT_GROUP_ICON);
-        auto data=dir?(BYTE*)LockResource(LoadResource(module,dir)):nullptr;
-        if(!data)return nullptr;
-        int id=LookupIconIdFromDirectoryEx(data,TRUE,size,size,LR_DEFAULTCOLOR);
-        HRSRC frame=FindResourceW(module,MAKEINTRESOURCEW(id),RT_ICON);
-        auto bytes=frame?(u8*)LockResource(LoadResource(module,frame)):nullptr;
-        if(bytes)image.reset(BitmapFromDataWin({bytes,SizeofResource(module,frame)}));
-        return image.get();
-    }
     bool marked(int k)const{return keyboard&&focus==k;}
     void button(G& g,int k,const wchar_t* label,bool link=false){
         const auto& r=rects[k];
@@ -220,7 +206,7 @@ struct AssociationPanel {
             marked(k)?violet():ink(blend(colors().fg,colors().accent,px(255*std::max(t,v))),px(25+75*v+38*t)));
         float side=r.Height>120?60.f:r.Height>=72?42.f:34.f;
         int sz=px(side*s);
-        if(auto image=icon(i,sz)){
+        if(auto image=icons.get(i,sz)){
             auto state=g.Save();g.ResetTransform();
             g.DrawImage(image,px((r.X+10)*s),px((mid-side/2)*s),sz,sz);
             g.Restore(state);

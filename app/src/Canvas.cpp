@@ -2261,11 +2261,13 @@ static void OnTimer(MainWindow* win, HWND hwnd, WPARAM timerId) {
 
 static void GetDropFilesResolved(HDROP hDrop, bool dragFinish, StrVec& files) {
     int nFiles = DragQueryFile(hDrop, DRAGQUERY_NUMFILES, nullptr, 0);
-    WCHAR pathW[MAX_PATH]{};
+    std::wstring pathW;
     char* path = nullptr;
     for (int i = 0; i < nFiles; i++) {
-        DragQueryFile(hDrop, i, pathW, dimof(pathW));
-        path = ToUtf8Temp(pathW);
+        UINT length = DragQueryFileW(hDrop, i, nullptr, 0);
+        pathW.resize(length + 1);
+        if (!length || !DragQueryFileW(hDrop, i, pathW.data(), length + 1)) continue;
+        path = ToUtf8Temp(pathW.c_str());
         if (str::EndsWithI(path, ".lnk")) {
             char* resolved = ResolveLnkTemp(path);
             if (resolved) {
@@ -2284,6 +2286,10 @@ static void OnDropFiles(MainWindow* win, HDROP hDrop, bool dragFinish) {
     bool isShift = IsShiftPressed();
 
     GetDropFilesResolved(hDrop, dragFinish, files);
+    if (win && win->IsCurrentTabShelf()) {
+        BookShelfDrop(win, files);
+        return;
+    }
     for (char* path : files) {
         // The first dropped document may override the current window
         LoadArgs args(path, win);
@@ -2316,6 +2322,11 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return DefWindowProc(hwnd, msg, wp, lp);
     }
 
+    // Never leave a home visual above a document or a resized backing bitmap.
+    if (win->homeSlide && (msg == WM_SIZE || (msg == WM_PAINT && !win->IsCurrentTabAbout()))) {
+        win->homeSlide.reset();
+        if (msg == WM_SIZE) InvalidateRect(hwnd, nullptr, FALSE);
+    }
     // messages that require win
     switch (msg) {
         case WM_TIMER:
@@ -2324,8 +2335,8 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if(wp==0x4d51){
-                if(win->IsCurrentTabAbout()&&IsWindowVisible(hwnd)&&!IsIconic(win->hwndFrame))Mo::paintHomeHover(win);
-                else Mo::stop(hwnd,wp);
+                if(win->IsCurrentTabAbout()&&IsWindowVisible(hwnd)&&!IsIconic(win->hwndFrame))Mo::presentHome(win);
+                else{win->homeSlide.reset();Mo::stop(hwnd,wp);}
                 return 0;
             }
             if (wp==0x4d50) {

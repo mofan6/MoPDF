@@ -244,6 +244,7 @@ function generateEnum(): string {
   lines.push("    CmdCaptureRegion = CmdLast + 22,");
   lines.push("    CmdSeamlessContinuous = CmdLast + 23,");
   lines.push("    CmdFloatingToolbar = CmdLast + 24,");
+  lines.push("    CmdOpenShelf = CmdLast + 25,");
   lines.push("    CmdFirstCustom = CmdLast + 100,");
   lines.push("");
   lines.push("    // aliases, at the end to not mess ordering");

@@ -85,8 +85,7 @@ struct GlyphTile {
         return ((DWORD)coverage<<24)|(((coverage*ink.GetR()+127)/255)<<16)|
                (((coverage*ink.GetG()+127)/255)<<8)|((coverage*ink.GetB()+127)/255);
     }
-    // An icon may go through many colors during a single hover. Its geometry
-    // stays fixed, so update the small PARGB tile without another text layout.
+    // Recolor animated icons and labels without another text layout.
     bool tint(C ink){
         if(mask.empty())return false;
         gp::BitmapData data{};gp::Rect area(0,0,width,height);
@@ -146,7 +145,7 @@ struct Typography {
         bool wrap=(style&TextWrap)!=0;
         if(w<1||h<1||w>2560||h>(wrap?384:160)||w*h>(wrap?600000:135000))return nullptr;
         int aa=em<30.f&&w*h<40000?3:2;
-        style&=TextCenter|TextIcon|TextWrap; // A single 500-weight face for all script and emphasis variants.
+        style&=TextCenter|TextIcon|TextWrap|TextTint; // A single 500-weight face for all script and emphasis variants.
         ++age;GlyphTile* item=&cache[0];
         for(auto& t:cache){
             if(t.age<item->age)item=&t;
@@ -155,7 +154,7 @@ struct Typography {
         }
         if(!ready(w*aa,h*aa))return nullptr;
         bool icon=(style&TextIcon)!=0;
-        bool cacheMask=icon&&w*h<=16384;
+        bool cacheMask=(icon&&w*h<=16384)||((style&TextTint)&&w*h<=32768);
         const wchar_t* font=icon?(fluent?L"Segoe Fluent Icons":L"Segoe MDL2 Assets"):
             uiFont.family;
         IDWriteTextFormat* format=nullptr;

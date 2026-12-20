@@ -2,16 +2,31 @@
 #include "MoLandscape.inl"
 namespace Mo {
 HDC homeTile(int width,int height);
+namespace Shelf { static bool tickRail(MainWindow*,HDC); }
 // The reader buffer is the clean home plate. Hover never recreates the
 // link list, orders the history or re-rasterizes the whole landscape.
-void paintHomeHover(MainWindow* win,HDC dc){
+void presentHome(MainWindow* win,HDC dc){
     auto h=win->hwndCanvas;
-    if(!win->buffer||!win->buffer->hdcBuffer){stop(h,0x4d51);return;}
-    bool ticking=false;
+    if(!win->buffer||!win->buffer->hdcBuffer){win->homeSlide.reset();stop(h,0x4d51);return;}
     float s=DpiGetForHwnd(h)/96.f;
     HDC out=dc?dc:GetDC(h);
+    bool full=dc!=nullptr;
+    if(win->homeSlide){
+        if(drawHomeSlide(win,out,full)){
+            if(!dc&&out)ReleaseDC(h,out);
+            return;
+        }
+        // Restore the exact page and any hover that arrived during the slide.
+        full=true;
+    }
+    if(full){
+        win->buffer->Flush(out);
+        win->homeSlide.reset();
+    }
+    bool ticking=win->IsCurrentTabShelf()&&Shelf::tickRail(win,dc?nullptr:out);
     for(auto link:win->staticLinks){
-        if(!link->dirty&&(!dc||!link->tint.to))continue;
+        if(link->shelfRow)continue; // painted together with the moving selection
+        if(!link->dirty&&(!full||!link->tint.to))continue;
         float a=link->tint.val();
         link->dirty=link->tint.running();
         ticking|=link->dirty;
@@ -36,7 +51,7 @@ void paintHomeHover(MainWindow* win,HDC dc){
                 box(g,.6f,4.6f,w-1.2f,40.8f,10.5f,ink(0xffffff,int(24*a)),ink(0xffffff,int(100*a)));
                 box(g,w-63,14,52,22,5,ink(0xffffff,int(34*a)));
             }else{
-                float radius=chip?10.f:sort?8.f:action?14.f:12.f;
+                float radius=link->radius>0?link->radius:chip?10.f:sort?8.f:action?14.f:12.f;
                 box(g,.65f,.65f,w-1.3f,ht-1.3f,radius-.65f,ink(accent,int((chip?43:17)*a)),
                     ink(accent,int((sort?49:148)*a)));
                 if(action&&w>=153){
@@ -68,7 +83,7 @@ void hoverHome(MainWindow* win,int index){
         if(link->tint.start)link->tint.start-=12;
     }
     if(!immediate)animate(win->hwndCanvas,0x4d51);
-    paintHomeHover(win);
+    if(!win->homeSlide)presentHome(win);
 }
 static void pages(G& g,float x,float y,float ratio,float intro){
     int id=schemeIndex();const auto& c=colors();
@@ -86,6 +101,7 @@ struct FanRegion {
 };
 static FanRegion fan;
 bool tickFan(MainWindow* win){
+    if(win->IsCurrentTabShelf())return false;
     double now=frameTime();
     float intro=ease((now-win->moIntroTime)/610.);
     HWND hwnd=win->hwndCanvas;

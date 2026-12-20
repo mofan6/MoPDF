@@ -36,8 +36,7 @@ static void OnPaintAbout(MainWindow* win) {
     HDC hdc = BeginPaint(win->hwndCanvas, &ps);
     HDC bufDC = win->buffer->GetDC();
     DrawHomePage(win, bufDC);
-    win->buffer->Flush(hdc);
-    Mo::paintHomeHover(win,hdc);
+    Mo::presentHome(win,hdc);
 
     EndPaint(win->hwndCanvas, &ps);
     if (gShowFrameRate) {
@@ -46,7 +45,10 @@ static void OnPaintAbout(MainWindow* win) {
 }
 
 static void OnMouseLeftButtonDownAbout(MainWindow* win, int x, int y, WPARAM) {
-    // lf("Left button clicked on %d %d", x, y);
+    if (!Mo::homeHit(win, x, y)) {
+        win->urlOnLastButtonDown.Set(nullptr);
+        return;
+    }
 
     // remember a link under so that on mouse up we only activate
     // link if mouse up is on the same link as mouse down
@@ -70,13 +72,14 @@ static bool IsLink(const char* url) {
 }
 
 static void OnMouseLeftButtonUpAbout(MainWindow* win, int x, int y, WPARAM) {
-    char* url = GetStaticLinkAtTemp(win->staticLinks, x, y, nullptr);
+    char* url = Mo::homeHit(win, x, y) ? GetStaticLinkAtTemp(win->staticLinks, x, y, nullptr) : nullptr;
     char* prevUrl = win->urlOnLastButtonDown;
     bool clickedURL = url && str::Eq(url, prevUrl);
     win->urlOnLastButtonDown.Set(nullptr);
     if (!clickedURL) {
         return;
     }
+    if (BookShelfAction(win, url, x, y)) return;
     if (str::Eq(url, kLinkOpenFile)) {
         HwndSendCommand(win->hwndFrame, CmdOpenFile);
     } else if (str::Eq(url, kLinkHideList)) {
@@ -127,7 +130,11 @@ static void OnMouseRightButtonDownAbout(MainWindow* win, int x, int y, WPARAM) {
 
 static void OnMouseRightButtonUpAbout(MainWindow* win, int x, int y, WPARAM) {
     int isDrag = IsDragDistance(x, win->dragStart.x, y, win->dragStart.y);
-    if (isDrag) {
+    if (isDrag || !Mo::homeHit(win, x, y)) {
+        return;
+    }
+    if (win->IsCurrentTabShelf()) {
+        BookShelfAction(win, GetStaticLinkAtTemp(win->staticLinks, x, y, nullptr), x, y, true);
         return;
     }
     OnAboutContextMenu(win, x, y);
@@ -140,10 +147,10 @@ static LRESULT OnSetCursorAbout(MainWindow* win, HWND hwnd) {
         return FALSE;
     }
     Point pt = HwndGetCursorPos(hwnd);
-    if (!pt.IsEmpty()) {
+    if (!pt.IsEmpty() && Mo::homeHit(win, pt.x, pt.y)) {
         StaticLink* link;
         if (GetStaticLinkAtTemp(win->staticLinks, pt.x, pt.y, &link)) {
-            win->ShowToolTip(link->tooltip, link->rect);
+            if (!win->homeSlide) win->ShowToolTip(link->tooltip, link->rect);
             SetCursorCached(IDC_HAND);
         } else {
             win->DeleteToolTip();
@@ -160,6 +167,9 @@ LRESULT WndProcCanvasAbout(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, LPAR
     int x = GET_X_LPARAM(lp);
     int y = GET_Y_LPARAM(lp);
     switch (msg) {
+        case WM_MOUSEWHEEL:
+            if (BookShelfWheel(win, wp, lp)) return 0;
+            return DefWindowProc(hwnd, msg, wp, lp);
         case WM_MOUSELEAVE:
         case WM_MOUSEMOVE: {
             int index = -1;
@@ -187,6 +197,8 @@ LRESULT WndProcCanvasAbout(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, LPAR
             return 0;
 
         case WM_LBUTTONDBLCLK:
+            // The second click on Bookshelf can land on the new Add files button.
+            if (win->homeSlide) return 0;
             OnMouseLeftButtonDownAbout(win, x, y, wp);
             return 0;
 

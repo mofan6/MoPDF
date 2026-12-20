@@ -90,7 +90,7 @@ struct SheetPose {
 struct GlassHost {
     HWND h=nullptr,parent=nullptr,layer=nullptr;
     Surface sheet,frame,last;
-    bool dismissed=false,compact=false,perPixel=false;
+    bool dismissed=false,compact=false,perPixel=false,dropdown=false;
     BYTE opacity=255;
     Surface fallback;
     SoftSheet software;
@@ -399,7 +399,8 @@ struct GlassHost {
         UpdateWindow(h);
         if(parent&&radius>=14)removeExit(parent);
         bool gpu=!child&&warmed();
-        if(!child&&!framed&&radius>=14&&!(compact&&GetPropW(parent,L"Mo.Glass")))
+        // A dropdown keeps its own glass and spring but leaves the owner sharp.
+        if(!child&&!framed&&radius>=14&&!(compact&&(dropdown||GetPropW(parent,L"Mo.Glass"))))
             startDepth(h,parent,compact,gpu);
         else if(framed&&!compact)startDepth(h,parent,false,false,true);
         if(!openLayer(gpu)){

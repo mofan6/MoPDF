@@ -10,6 +10,8 @@
 #include "utils/LzmaSimpleArchive.h"
 #include "wingui/UIModels.h"
 #include "Settings.h"
+#include "MoMotion.h"
+#include "MoShelfData.h"
 #include "DisplayMode.h"
 #include "DocController.h"
 #include "EngineBase.h"
@@ -169,6 +171,94 @@ static void TestPreferenceMemory() {
     CHECK(print.paperSize == DMPAPER_A4 && print.paperWidth == 2100 && print.paperHeight == 2970);
     CHECK(print.orientation == DMORIENT_LANDSCAPE);
     DeleteGlobalPrefs(restored);
+}
+
+static void TestBookmarkBar() {
+    Mo::BookmarkBar bar;
+    constexpr double d = Mo::BookmarkBar::duration;
+    double now = 1000;
+    auto retarget = [&](float y) {
+        auto before = bar.at(now);
+        bar.move(y, true, now);
+        auto after = bar.at(now);
+        CHECK(bar.running(now) && before.top == after.top && before.bottom == after.bottom);
+    };
+    bar.move(40, false, now);
+    CHECK(!bar.running(now) && bar.at(now).top == 40 && bar.at(now).bottom == 40);
+    retarget(200);
+    auto early = bar.at(now + d / 4);
+    CHECK(early.top == 40 && early.bottom > 40 && early.bottom < 200);
+    now += d * 5 / 8;
+    auto late = bar.at(now);
+    CHECK(late.top > 40 && late.top < 200 && late.bottom == 200);
+
+    retarget(320);
+    now += d / 8;
+    auto down = bar.at(now);
+    CHECK(down.top == late.top && down.bottom > late.bottom);
+    retarget(4);
+    now += d / 8;
+    auto up = bar.at(now);
+    CHECK(up.top < down.top && up.bottom == down.bottom);
+    float middle = (up.top + up.bottom) / 2;
+    retarget(middle);
+    auto retract = bar.at(now + d / 8);
+    CHECK(up.top < retract.top && retract.top < retract.bottom && retract.bottom < up.bottom);
+    now += d;
+    CHECK(!bar.running(now) && bar.at(now).top == middle && bar.at(now).bottom == middle);
+    // A non-animated reposition must cancel even an active stretch.
+    retarget(80);
+    bar.move(16, false, now + d / 8);
+    CHECK(!bar.running(now + d / 8) && bar.at(now + d).top == 16 && bar.at(now + d).bottom == 16);
+}
+
+static void TestShelf() {
+    using namespace Mo::Shelf;
+    auto prefs = NewGlobalPrefs("RememberOpenedFiles = false\nRememberStatePerDocument = false\n");
+    CHECK(!prefs->shelfSort && !prefs->shelfGroups->Size() && !prefs->shelfLinks->Size());
+    CHECK(!addGroup(prefs, " ") && !addGroup(prefs, "line\nbreak"));
+    CHECK(addGroup(prefs, "Shelf A") && !addGroup(prefs, "shelf a"));
+    CHECK(addGroup(prefs, "空组") && !renameGroup(prefs, "Shelf A", "空组"));
+    Vec<const char*> books;
+    books.Append("D:\\阅读\\École.pdf");
+    books.Append("d:/阅读/./école.PDF");
+    books.Append("relative.pdf");
+    books.Append("C:relative.pdf");
+    books.Append("D:\\阅读\\第二册.epub");
+    CHECK(addLinks(prefs, books, false, "missing") == 0);
+    CHECK(addLinks(prefs, books, false, "shelf a") == 2);
+    CHECK(addLinks(prefs, books, false, nullptr) == 0);
+    Vec<const char*> folders;
+    folders.Append("D:\\文档资料\\");
+    folders.Append("D:\\文档资料");
+    CHECK(addLinks(prefs, folders, true, nullptr) == 1);
+    CHECK(!moveLink(prefs, -1, nullptr) && !removeLink(prefs, 3));
+    CHECK(!moveLink(prefs, 0, "missing") && !moveLink(prefs, 0, "Shelf A"));
+    CHECK(moveLink(prefs, 2, "Shelf A") && moveLink(prefs, 1, ""));
+    const char* name = "书架 $ \"A\"";
+    CHECK(renameGroup(prefs, prefs->shelfGroups->At(0), name));
+    prefs->shelfSort = 2;
+    auto bytes = SerializeGlobalPrefs(prefs, nullptr);
+    DeleteGlobalPrefs(prefs);
+    prefs = NewGlobalPrefs(bytes);
+    CHECK(!prefs->rememberOpenedFiles && !prefs->rememberStatePerDocument && prefs->shelfSort == 2);
+    CHECK(prefs->shelfGroups->Size() == 2 && hasGroup(prefs, "空组") && groupIndex(prefs, name) == 0);
+    auto links = prefs->shelfLinks;
+    CHECK(links->Size() == 3 && !links->At(0)->isFolder && links->At(2)->isFolder);
+    CHECK(str::Eq(links->At(0)->path, "D:\\阅读\\École.pdf") && str::Eq(links->At(2)->path, "D:\\文档资料"));
+    CHECK(str::Eq(links->At(0)->groupName, name) && str::Eq(links->At(2)->groupName, name));
+    CHECK(str::IsEmpty(links->At(1)->groupName));
+    CHECK(removeGroup(prefs, prefs->shelfGroups->At(0)) && !removeGroup(prefs, name));
+    CHECK(links->Size() == 3 && str::IsEmpty(links->At(0)->groupName) && str::IsEmpty(links->At(2)->groupName));
+    CHECK(removeLink(prefs, 1));
+    auto updated = SerializeGlobalPrefs(prefs, bytes);
+    bytes.Free();
+    DeleteGlobalPrefs(prefs);
+    prefs = NewGlobalPrefs(updated);
+    updated.Free();
+    CHECK(prefs->shelfLinks->Size() == 2 && prefs->shelfLinks->At(1)->isFolder);
+    CHECK(prefs->shelfGroups->Size() == 1 && hasGroup(prefs, "空组") && !hasGroup(prefs, name));
+    DeleteGlobalPrefs(prefs);
 }
 
 static void TestReadingLayout() {
@@ -575,6 +665,8 @@ int main() {
     gGlobalPrefs = &prefs;
     TestReaderAssets();
     TestPreferenceMemory();
+    TestBookmarkBar();
+    TestShelf();
     TestReadingLayout();
     TestPdfRasterizer();
     TestCancellation();
