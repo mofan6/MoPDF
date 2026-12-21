@@ -168,7 +168,7 @@ struct LayoutProbe : DocControllerCallback {
 
 static void TestPreferenceMemory() {
     auto prefs = NewGlobalPrefs(nullptr);
-    CHECK(prefs->showToolbar && prefs->floatingToolbar && prefs->seamlessContinuous);
+    CHECK(prefs->showToolbar && !prefs->floatingToolbar && !prefs->seamlessContinuous);
     CHECK(prefs->floatingToolbarX == .5f && prefs->floatingToolbarY == 1.f && !prefs->floatingToolbarCollapsed);
     auto& a = prefs->annotations;
     CHECK(a.markerColor == 0xffe24e && a.markerWidth == 14 && a.markerOpacity == 108);
@@ -177,7 +177,7 @@ static void TestPreferenceMemory() {
     CHECK(str::IsEmpty(p.printerName) && str::Eq(p.printScale, "shrink"));
     CHECK(!p.paperSize && !p.paperWidth && !p.paperHeight && !p.orientation);
 
-    prefs->floatingToolbar = prefs->seamlessContinuous = false;
+    prefs->floatingToolbar = true;
     prefs->floatingToolbarX = .125f;
     prefs->floatingToolbarY = .75f;
     prefs->floatingToolbarCollapsed = true;
@@ -198,7 +198,7 @@ static void TestPreferenceMemory() {
     DeleteGlobalPrefs(prefs);
     auto restored = NewGlobalPrefs(bytes);
     bytes.Free();
-    CHECK(!restored->floatingToolbar && !restored->seamlessContinuous);
+    CHECK(restored->floatingToolbar && !restored->seamlessContinuous);
     CHECK(restored->floatingToolbarX == .125f && restored->floatingToolbarY == .75f && restored->floatingToolbarCollapsed);
     auto& ink = restored->annotations;
     CHECK(ink.markerColor == 0x74c69d && ink.markerWidth == 10 && ink.markerOpacity == 64);

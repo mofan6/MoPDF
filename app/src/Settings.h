@@ -440,7 +440,7 @@ struct GlobalPrefs {
     bool showMenubar;
     // show the document toolbar
     bool showToolbar;
-    // use the floating document toolbar (on for new profiles)
+    // use the floating document toolbar
     bool floatingToolbar;
     // horizontal fraction of toolbar travel
     float floatingToolbarX;
@@ -448,7 +448,7 @@ struct GlobalPrefs {
     float floatingToolbarY;
     // start with the floating toolbar collapsed
     bool floatingToolbarCollapsed;
-    // join continuous single pages (on for new profiles)
+    // join continuous single pages
     bool seamlessContinuous;
     // restore window size, position and maximized state
     bool rememberWindowPosition;
