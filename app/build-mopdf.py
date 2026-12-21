@@ -248,6 +248,15 @@ rsp.write_text('\n'.join(map(str,objects+libs+([] if args.test else [res]))))
 exe=out/(target+'.exe')
 entry=['/SUBSYSTEM:CONSOLE'] if testing else ['/SUBSYSTEM:WINDOWS','/ENTRY:WinMainCRTStartup']
 if not run(['link.exe','/nologo','/manifest:no','/incremental:no','/OPT:REF','/OPT:ICF','/DYNAMICBASE','/NXCOMPAT',*(['/HIGHENTROPYVA'] if arch!='x86' else ['/LARGEADDRESSAWARE']),'/MACHINE:'+arch,*entry,'/OUT:'+str(exe),'@'+str(rsp)]+ld+'kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib'.split()):sys.exit(1)
+# Check the final GUI binary. A console test can discard UI code at link
+# time, hiding static imports that would stop Windows 7 before WinMain.
+if not testing and arch in ('x86', 'x64'):
+    imports = sp.check_output(['link.exe', '/dump', '/nologo', '/imports', str(exe)],
+                              creationflags=sp.CREATE_NO_WINDOW)
+    optional = {b'getdpiforwindow', b'dcomp.dll', b'dcompositioncreatedevice'}
+    incompatible = optional.intersection(imports.lower().split())
+    if incompatible:
+        sys.exit('Windows 7 startup requires dynamic loading of: ' + ', '.join(sorted(s.decode() for s in incompatible)))
 if testing:
     result=sp.run([str(exe)],stdout=sp.PIPE,stderr=sp.STDOUT,creationflags=sp.CREATE_NO_WINDOW)
     print(result.stdout.decode('utf8','replace').rstrip())

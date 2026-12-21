@@ -4,11 +4,19 @@
 #include <dcomp.h>
 #include <dwmapi.h>
 #include <wrl/client.h>
-#pragma comment(lib,"d3d11.lib")
-#pragma comment(lib,"dcomp.lib")
 #pragma comment(lib,"dwmapi.lib")
 namespace Mo {
 using Microsoft::WRL::ComPtr;
+// Resolve on the warm-up thread. Keep the modules alive for the lifetime
+// of the cached entry points and the COM objects created through them.
+template <typename Fn>
+static Fn compositionProc(const wchar_t* library,const char* name){
+    HMODULE module=LoadLibraryExW(library,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!module)return nullptr;
+    auto fn=reinterpret_cast<Fn>(GetProcAddress(module,name));
+    if(!fn)FreeLibrary(module);
+    return fn;
+}
 struct Compositor {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -20,10 +28,16 @@ struct Compositor {
     }
     bool create(){
         reset();
+        static const auto createComp=compositionProc<decltype(&DCompositionCreateDevice)>(
+            L"dcomp.dll","DCompositionCreateDevice");
+        if(!createComp)return false;
+        static const auto createD3D=compositionProc<decltype(&D3D11CreateDevice)>(
+            L"d3d11.dll","D3D11CreateDevice");
+        if(!createD3D)return false;
         ComPtr<IDXGIDevice> dx;
-        if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        if(FAILED(createD3D(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context))||FAILED(device.As(&dx)))return false;
-        return SUCCEEDED(DCompositionCreateDevice(dx.Get(),IID_PPV_ARGS(&comp)));
+        return SUCCEEDED(createComp(dx.Get(),IID_PPV_ARGS(&comp)));
     }
     bool upload(Surface& frame,bool transparent,ComPtr<IDCompositionSurface>& image){
         if(FAILED(comp->CreateSurface(frame.w,frame.h,DXGI_FORMAT_B8G8R8A8_UNORM,transparent?DXGI_ALPHA_MODE_PREMULTIPLIED:DXGI_ALPHA_MODE_IGNORE,&image)))return false;
@@ -50,6 +64,9 @@ static Compositor compositor,stagingDevice;
 static HANDLE warmThread=nullptr;
 static double retryDeviceAfter=0;
 static void warmComposition(){
+    // Windows 7 has no DirectComposition. Never schedule a GPU retry there.
+    static const bool supported=IsWindows8OrGreater();
+    if(!supported)return;
     if(!warmThread&&nowMs()>=retryDeviceAfter&&motion()&&!compositor.ready()){
         warmThread=CreateThread(nullptr,0,[](void*)->DWORD{
             // Avoid device-driver initialization competing with the startup frame.

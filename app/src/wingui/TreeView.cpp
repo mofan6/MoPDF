@@ -72,7 +72,7 @@ HWND TreeView::Create(const CreateArgs& args) {
     }
 
     TreeView_SetUnicodeFormat(hwnd, true);
-    TreeView_SetItemHeight(hwnd,std::max((int)TreeView_GetItemHeight(hwnd), MulDiv(26,(int)GetDpiForWindow(hwnd),96)));
+    TreeView_SetItemHeight(hwnd, std::max((int)TreeView_GetItemHeight(hwnd), MulDiv(26, DpiGetForHwnd(hwnd), 96)));
 
     if (args.tooltips) {
         SetToolTipsDelayTime(TTDT_AUTOPOP, 32767);

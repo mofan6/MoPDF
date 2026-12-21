@@ -137,7 +137,9 @@ struct Typography {
             D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,&factory);
             DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),(IUnknown**)&writer);
             uiFont.init(writer);
-            CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic));
+            // The SDK aliases CLSID_WICImagingFactory to WIC 2, absent on stock Windows 7.
+            if(FAILED(CoCreateInstance(CLSID_WICImagingFactory2,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic))))
+                CoCreateInstance(CLSID_WICImagingFactory1,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic));
         }
         if(!wic||!writer||!factory)return false;
         if(target&&brush&&width>=w&&height>=h)return true;

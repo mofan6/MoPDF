@@ -90,9 +90,15 @@ struct HttpHandle {
 };
 
 bool ReadLatest(Release& release) {
-    HttpHandle session{WinHttpOpen(L"MoPDF/" CURR_VERSION_STR, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
+    // WinHTTP only supports automatic proxy selection from Windows 8.1.
+    bool legacy = !IsWindows8Point1OrGreater();
+    DWORD proxy = legacy ? WINHTTP_ACCESS_TYPE_DEFAULT_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    HttpHandle session{WinHttpOpen(L"MoPDF/" CURR_VERSION_STR, proxy, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.value || !WinHttpSetTimeouts(session.value, 5000, 6000, 6000, 9000)) return false;
+    if (legacy) {
+        DWORD protocol = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        if (!WinHttpSetOption(session.value, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocol, sizeof(protocol))) return false;
+    }
     HttpHandle connection{WinHttpConnect(session.value, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0)};
     if (!connection.value) return false;
     HttpHandle request{WinHttpOpenRequest(connection.value, L"GET", L"/repos/mofan6/MoPDF/releases/latest",
