@@ -702,23 +702,25 @@ struct TabInfo {
 
     // for internal use
     Rect r;
-    Rect rClose;
-    Mo::Spring closeTint{0,0,0,125};
-    Mo::Spring activeTint{0,0,0,135};
+    Rect rClose;    // visible cross
+    Rect closeHit;  // full hover and click target
+    Mo::Spring closeTint{0,0,0,76};
+    Mo::SegmentMotion activeTint, feedback;
     Mo::Glide left;
 };
 
 struct TabsCtrl : Wnd {
-    struct ActiveTab {
-        double last = 0;
-        float x = 0, speed = 0;
-        bool moving = false;
-        void follow(float target, double now, bool instant);
-    } selection;
+    Mo::SegmentMotion selection;
     Mo::HoverTrack hoverTrack;
     int moIndex = -1, moHover = -1;
     bool motionActive = false;
     Gdiplus::Bitmap* stripBuffer = nullptr;
+    struct Fold;
+    std::unique_ptr<Fold> fold;
+    bool hideAfterFold = false;
+    bool pressedDuringFold = false;
+    void FoldTab(int idx);
+    void CancelFold();
     struct CreateArgs {
         HWND parent = nullptr;
         HFONT font = nullptr;

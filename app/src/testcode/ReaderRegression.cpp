@@ -10,6 +10,9 @@
 #include "utils/ZipUtil.h"
 #include "utils/LzmaSimpleArchive.h"
 #include "wingui/UIModels.h"
+#include "wingui/Layout.h"
+#include "wingui/WinGui.h"
+#include "utils/Dpi.h"
 #include "Settings.h"
 #include "MoMotion.h"
 #include "MoShelfData.h"
@@ -28,6 +31,10 @@
 #include "TextSelection.h"
 #include "TextSearch.h"
 #include "Translations.h"
+struct WindowTab;
+#include "Selection.h"
+#include "MoPDFDialogs.h"
+#include "MoPrintLayout.h"
 
 static int checks;
 static void Check(bool passed, int line) {
@@ -725,6 +732,175 @@ static void TestAnnotations(EngineBase* engine) {
     CHECK(ReplayAnnotation(engine, false) && CanEditAnnotation(mark));
 }
 
+static void TestTabSwitch() {
+    using Track = Mo::SegmentMotion;
+    Track slide, ink, feedback;
+    CHECK(slide.advance(1, 0, Track::Indicator) && slide.value == 0);
+    CHECK(slide.advance(1, 64, Track::Indicator) && fabsf(slide.value - .7277f) < .001f);
+    CHECK(slide.advance(1, 208, Track::Indicator) && slide.value > 1.04f && slide.value < 1.042f);
+    CHECK(!slide.advance(1, 320, Track::Indicator) && slide.value == 1);
+    CHECK(slide.advance(7, 400, Track::Indicator));
+    CHECK(slide.advance(7, 608, Track::Indicator) && slide.value > 7 && slide.value < 7.042f);
+    float before = slide.value;
+    CHECK(slide.advance(0, 608, Track::Indicator) && slide.value == before);
+    CHECK(slide.advance(0, 816, Track::Indicator) && slide.value < 0 && slide.value > -.042f);
+    CHECK(!slide.advance(3, 830, Track::Indicator, true) && slide.value == 3);
+    CHECK(ink.advance(1, 0, Track::Ink) && feedback.advance(1, 0, Track::Feedback));
+    CHECK(!ink.advance(1, 180, Track::Ink) && ink.value == 1);
+    CHECK(feedback.advance(1, 180, Track::Feedback) && feedback.value > 1);
+    CHECK(!feedback.advance(1, 240, Track::Feedback) && feedback.value == 1);
+}
+
+static void TestTabCloseTargets() {
+    auto begin = Mo::TabFoldMotion::at(0);
+    auto delay = Mo::TabFoldMotion::at(30);
+    auto mid = Mo::TabFoldMotion::at(100);
+    CHECK(begin.width == 1 && begin.opacity == 1 && begin.blur == 0);
+    CHECK(delay.width < 1 && delay.opacity == delay.width);
+    CHECK(mid.width > .45f && mid.width < .55f && mid.opacity < mid.width);
+    auto last = begin;
+    for (int ms = 10; ms <= 520; ms += 10) {
+        auto pose = Mo::TabFoldMotion::at(ms);
+        CHECK(pose.width <= last.width && pose.width >= 0);
+        CHECK(pose.opacity <= last.opacity && pose.opacity >= 0);
+        if (pose.width) CHECK(pose.blur >= last.blur);
+        last = pose;
+    }
+    CHECK(!last.width && !last.opacity);
+    INITCOMMONCONTROLSEX init{sizeof(init), ICC_TAB_CLASSES};
+    CHECK(InitCommonControlsEx(&init));
+    for (DWORD layout : {DWORD(0), DWORD(WS_EX_LAYOUTRTL)}) {
+        TabsCtrl strip;
+        strip.hwnd = CreateWindowExW(layout, WC_TABCONTROLW, L"", WS_POPUP | TCS_FIXEDWIDTH,
+                                     0, 0, 960, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        CHECK(strip.hwnd);
+        strip.tabDefaultDx = 128;
+        for (int i = 0; i < 2; ++i) {
+            auto tab = new TabInfo;
+            tab->text = str::Dup("Test");
+            CHECK(strip.InsertTab(i, tab) == i);
+        }
+        auto hit = [&](int x, int y) {
+            if (layout) x = ClientRect(strip.hwnd).dx - 1 - x;
+            return strip.TabStateFromMousePosition(Point(x, y));
+        };
+        auto tab = strip.GetTab(1);
+        int x = tab->rClose.x + tab->rClose.dx / 2;
+        int y = tab->rClose.y + tab->rClose.dy / 2;
+        int edge = DpiScale(strip.hwnd, 9);
+        CHECK(hit(x, y).overClose && hit(x, y).tabIdx == 1);
+        CHECK(hit(x - edge, y).overClose && hit(x + edge, y).overClose);
+        CHECK(hit(x, y - edge).overClose && hit(x, y + edge).overClose);
+        CHECK(!hit(tab->closeHit.x - 1, y).overClose && !hit(tab->closeHit.Right(), y).overClose);
+        int shift = DpiScale(strip.hwnd, 28) * (layout ? -1 : 1);
+        tab->left.aim((float)(tab->r.x + shift), true);
+        CHECK(hit(x + shift, y).overClose && !hit(x, y).overClose);
+        tab->canClose = false;
+        CHECK(!hit(x + shift, y).overClose);
+        tab->canClose = true;
+        strip.tabDefaultDx = 24;
+        strip.LayoutTabs();
+        CHECK(tab->closeHit.IsEmpty() && !hit(tab->rClose.x, tab->rClose.y).overClose);
+        strip.RemoveAllTabs();
+    }
+}
+
+static void TestPrintLayout(EngineBase& colors) {
+    PrintPlan plan;
+    PrintSheet paper;
+    paper.paper = Size(520, 740);
+    paper.printable = Rect(20, 30, 463, 665);
+    paper.dpiX = 254;
+    paper.dpiY = 127;
+    CHECK(!plan.layout.multiple() && plan.layout.sides(11) == 11);
+    for (auto grid : printLayouts) {
+        int n = grid.capacity();
+        CHECK(grid.sides(0) == 0 && grid.sides(n) == 1 && grid.sides(n + 1) == 2);
+        CHECK(grid.filled(n + 1, 1) == 1 && grid.filled(n + 1, 2) == 0);
+        CHECK(grid.sides(INT_MAX) == (INT_MAX - 1) / n + 1);
+        auto cell = [&](int slot) { return grid.cell(paper.printable, slot, paper.dpi()); };
+        CHECK(cell(0).TL() == paper.printable.TL() && cell(n - 1).BR() == paper.printable.BR());
+        for (int i = 0; i < n; ++i) {
+            if (i % grid.columns) CHECK(cell(i).x - cell(i - 1).Right() == 10);
+            if (i >= grid.columns) CHECK(cell(i).y - cell(i - grid.columns).Bottom() == 10);
+        }
+    }
+    plan.ranges.Append(PRINTPAGERANGE{11, 2});
+    plan.ranges.Append(PRINTPAGERANGE{1, 5});
+    plan.advData.range = PrintRangeAdv::Odd;
+    plan.layout = {2, 3};
+    PrintOrder odd(plan);
+    PrintedSheet first(plan, paper, odd, 0), last(plan, paper, odd, 1);
+    CHECK(odd.count == 8 && first.numbers.size() == 6 && last.numbers.size() == 2);
+    CHECK(first.numbers[0] == 11 && first.numbers[4] == 3 && first.numbers[5] == 1);
+    CHECK(last.numbers[0] == 3 && last.numbers[1] == 5);
+    plan.advData.range = PrintRangeAdv::Even;
+    CHECK(PrintOrder(plan).count == 7);
+
+    // Reuse the red/blue test page. Exercise the actual output path on a
+    // memory DC (asymmetric margins and unequal X/Y printer resolutions).
+    plan.advData.range = PrintRangeAdv::All;
+    plan.advData.scale = PrintScaleAdv::None;
+    plan.advData.autoRotate = false;
+    plan.ranges.Clear();
+    for (int i = 0; i < 5; ++i) plan.ranges.Append(PRINTPAGERANGE{1, 1});
+    PrintedSheet side(plan, paper, PrintOrder(plan), 0);
+    plan.ranges.Clear();
+    plan.layout = {3, 2};
+    CHECK(side.numbers.size() == 5 && side.layout.columns == 2 && side.options.scale == PrintScaleAdv::Fit);
+    CHECK(plan.advData.scale == PrintScaleAdv::None);
+    Size size(1024, 768);
+    RenderedBitmap bmp(CreateMemoryBitmap(size), size);
+    AutoDeleteDC dc{CreateCompatibleDC(nullptr)};
+    CHECK(dc && bmp.IsValid());
+    auto old = SelectObject(dc, bmp.GetBitmap());
+    constexpr COLORREF red = RGB(255, 0, 0), blue = RGB(0, 0, 255), white = RGB(255, 255, 255);
+    for (float scale : {0.f, .5f}) {
+        CHECK(PatBlt(dc, 0, 0, size.dx, size.dy, WHITENESS));
+        CHECK(side.draw(colors, dc, nullptr, scale));
+        auto pixel = [&](int x, int y) {
+            if (scale) return GetPixel(dc, (int)(x * scale), (int)(y * scale));
+            return GetPixel(dc, 2 * (x - paper.printable.x), y - paper.printable.y);
+        };
+        for (int i = 0; i < 6; ++i) {
+            auto r = side.layout.cell(paper.printable, i, paper.dpi());
+            int y = r.y + r.dy / 2;
+            CHECK(pixel(r.x + r.dx / 4, y) == (i < 5 ? red : white));
+            CHECK(pixel(r.x + 3 * r.dx / 4, y) == (i < 5 ? blue : white));
+            if (i % 2) CHECK(pixel(r.x - 5, y) == white);
+        }
+        CHECK(pixel(200, 32) == white);
+    }
+    RenderCancellation stop;
+    stop.Abort();
+    CHECK(!side.draw(colors, dc, &stop));
+    plan.layout = {2, 1};
+    plan.ranges.Append(PRINTPAGERANGE{1, 1});
+    plan.advData.autoRotate = true;
+    PrintedSheet rotated(plan, paper, PrintOrder(plan), 0);
+    CHECK(PatBlt(dc, 0, 0, size.dx, size.dy, WHITENESS) && rotated.draw(colors, dc, nullptr, 1));
+    auto top = GetPixel(dc, 120, 300), bottom = GetPixel(dc, 120, 410);
+    CHECK((top == blue && bottom == red) || (top == red && bottom == blue));
+    CHECK(GetPixel(dc, 300, 350) == white);
+    plan.rotation = 180;
+    plan.layout = {1, 2};
+    PrintedSheet corrected(plan, paper, PrintOrder(plan), 0);
+    CHECK(PatBlt(dc, 0, 0, size.dx, size.dy, WHITENESS) && corrected.draw(colors, dc, nullptr, 1));
+    CHECK(GetPixel(dc, 150, 180) == blue && GetPixel(dc, 350, 180) == red);
+    plan.rotation = 0;
+    plan.layout = {2, 1};
+    plan.printSelection = true;
+    plan.advData.autoRotate = false;
+    RectF left(0, 0, 25, 80), right(75, 0, 25, 80);
+    plan.sel.Append(SelectionOnPage(1, &left));
+    plan.sel.Append(SelectionOnPage(1, &right));
+    PrintedSheet selected(plan, paper, PrintOrder(plan), 0);
+    CHECK(selected.numbers.size() == 1 && PatBlt(dc, 0, 0, size.dx, size.dy, WHITENESS));
+    CHECK(selected.draw(colors, dc, nullptr, 1));
+    CHECK(GetPixel(dc, 40, 350) == red && GetPixel(dc, 130, 350) == white && GetPixel(dc, 220, 350) == blue);
+    SelectObject(dc, old);
+}
+
 static void TestPdfRasterizer() {
     // Red left half, blue right half. Check offsets as well as rotation to
     // catch tile origins being applied in page points instead of device pixels.
@@ -775,6 +951,7 @@ static void TestPdfRasterizer() {
     CHECK(!LoadShelfCover(path, 200));
     auto engine = CreateEngineMupdfFromData(ByteSlice(pdf), "colors.pdf", nullptr);
     CHECK(engine && engine->PageCount() == 1);
+    TestPrintLayout(*engine);
     CHECK(SetPdfiumRendering(true));
     for (int angle : {0, 90, 180, 270}) {
         bool sideways = angle == 90 || angle == 270;
@@ -822,6 +999,8 @@ int main() {
     TestBookmarkBar();
     TestShelf();
     TestReadingLayout();
+    TestTabSwitch();
+    TestTabCloseTargets();
     TestPdfRasterizer();
     TestCancellation();
     TestSaveCopies();

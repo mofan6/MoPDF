@@ -2202,7 +2202,13 @@ void LoadModelIntoTab(WindowTab* tab) {
             }
         }
     }
-    win->RedrawAll(true);
+    if (slide) {
+        // Home and Bookshelf share the same chrome. The tab strip is already
+        // invalidated. Paint the destination without erasing the whole frame.
+        RedrawWindow(win->hwndCanvas, nullptr, nullptr, RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+    } else {
+        win->RedrawAll(true);
+    }
 }
 
 enum class MeasurementUnit {
@@ -2805,7 +2811,8 @@ void CloseTab(WindowTab* tab, bool quitIfLast) {
         }
     }
 
-    SaveSettings();
+    // Coalesce consecutive tab closes. Window shutdown still saves immediately.
+    ScheduleSaveSettings();
 }
 
 // closes the current tab, selecting the next one

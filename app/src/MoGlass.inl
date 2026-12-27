@@ -157,7 +157,7 @@ struct DialogSkin {
     HWND h=nullptr;bool modal=false,custom=false,hover=false,palette=false,language=false;
     HWND shelfEdit=nullptr;
     Rect shelfBox;
-    bool tool=false,about=false,largeText=false;
+    bool tool=false,about=false,largeText=false,printPreview=false;
     int hotLink=-1;
     HoverTrack links;
     Spring closingTint{0,0,0,115};
@@ -202,11 +202,18 @@ struct DialogSkin {
     bool prepareBackground(float s){
         Rect cr=ClientRect(h);
         HWND focus=GetFocus();
+        // Buttons and combos paint their own focus. Only an edit border
+        // changes the background shared by the print preview controls.
+        if(printPreview&&focus){
+            wchar_t cls[32]{};
+            GetClassNameW(focus,cls,dimof(cls));
+            if(GetParent(focus)!=h||lstrcmpiW(cls,L"Edit"))focus=nullptr;
+        }
         auto host=hostFor(h);
         auto depth=host?depthOf(host->parent):nullptr;
         if(!underlay.dc||underlay.w!=cr.dx||underlay.h!=cr.dy||cachedScheme!=schemeIndex()||
            cachedFocus!=focus||cachedHover!=hover||cachedHost!=host||cachedDepth!=depth){
-            if(!underlay.init(cr.dx,cr.dy))return false;
+            if((!underlay.dc||underlay.w!=cr.dx||underlay.h!=cr.dy)&&!underlay.init(cr.dx,cr.dy))return false;
             cachedHost=host;cachedDepth=depth;
             cachedScheme=schemeIndex();cachedFocus=focus;cachedHover=hover;
             G bg(underlay.dc);prep(bg,s);draw(bg,cr.dx/s,cr.dy/s,s);
@@ -584,7 +591,8 @@ static LRESULT CALLBACK dialogProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,D
         if((!a->tool||a->about||a->annotations)&&(m==WM_PAINT||m==WM_PRINTCLIENT))return render(h,m,w,[&](G& g,float W,float H,float s){a->draw(g,W,H,s);});
         // LBN_SELCHANGE and CBN_SELCHANGE share the same numeric code.
         // The annotation list updates its own row and the editor separately.
-        if(m==WM_COMMAND&&!(a->annotations&&LOWORD(w)==annList&&HIWORD(w)==LBN_SELCHANGE)&&
+        if(m==WM_COMMAND&&!(a->printPreview&&HIWORD(w)==CBN_SELCHANGE)&&
+           !(a->annotations&&LOWORD(w)==annList&&HIWORD(w)==LBN_SELCHANGE)&&
            (HIWORD(w)==EN_SETFOCUS||HIWORD(w)==EN_KILLFOCUS||HIWORD(w)==CBN_SELCHANGE)){
             InvalidateRect(h,nullptr,FALSE);
             if(l)InvalidateRect((HWND)l,nullptr,FALSE);
@@ -626,15 +634,22 @@ void propertyRow(HDC dc,HWND h,const char* label,const char* value,RECT k,RECT v
     text(g,body.c_str(),v.left/s,v.top/s,(v.right-v.left)/s,height,13,path?violet():fg());
 }
 void glassBackground(HWND h,HDC dc){
-    Rect rc=ClientRect(h);float s=scale(h);G g(dc);prep(g,s);
+    Rect rc=ClientRect(h);float s=scale(h);
     DWORD_PTR skin=0;
-    if(GetWindowSubclass(h,dialogProc,47,&skin))((DialogSkin*)skin)->draw(g,rc.dx/s,rc.dy/s,s);
+    auto a=GetWindowSubclass(h,dialogProc,47,&skin)?(DialogSkin*)skin:nullptr;
+    if(a&&a->printPreview&&!a->closingTint.running()&&a->prepareBackground(s)){
+        BitBlt(dc,0,0,rc.dx,rc.dy,a->underlay.dc,0,0,SRCCOPY);
+        return;
+    }
+    G g(dc);prep(g,s);
+    if(a)a->draw(g,rc.dx/s,rc.dy/s,s);
     else paintGlass(h,g,rc.dx/s,rc.dy/s);
 }
 void dress(HWND h,bool modal,HWND host,bool largeText){
     if(!h)return;
     DWORD_PTR old=0;if(GetWindowSubclass(h,dialogProc,47,&old))return;
     auto a=new DialogSkin;a->h=h;a->modal=modal;a->largeText=largeText;
+    a->printPreview=GetPropW(h,L"Mo.PrintPreview")!=nullptr;
     LONG style=GetWindowLongW(h,GWL_STYLE);LONG ex=GetWindowLongW(h,GWL_EXSTYLE);
     a->tool=host&&!modal&&!(style&(WS_CAPTION|WS_THICKFRAME));
     if(a->tool){

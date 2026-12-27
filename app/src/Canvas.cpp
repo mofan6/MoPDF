@@ -2323,7 +2323,8 @@ LRESULT CALLBACK WndProcCanvas(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     // Never leave a home visual above a document or a resized backing bitmap.
-    if (win->homeSlide && (msg == WM_SIZE || (msg == WM_PAINT && !win->IsCurrentTabAbout()))) {
+    if (win->homeSlide && ((msg == WM_SIZE && ClientRect(hwnd) != win->canvasRc) ||
+                           (msg == WM_PAINT && !win->IsCurrentTabAbout()))) {
         win->homeSlide.reset();
         if (msg == WM_SIZE) InvalidateRect(hwnd, nullptr, FALSE);
     }

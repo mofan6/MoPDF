@@ -198,6 +198,31 @@ void Spring::move(float x,bool instant){
     start=instant||from==to||!motion()?0:nowMs();
     if(!start)from=x;
 }
+bool SegmentMotion::advance(float next, double now, Track track, bool snap) {
+    if (snap) {
+        value = from = target = next;
+        start = -1;
+        return false;
+    }
+    if (next != target) {
+        from = value; // redirect from the last displayed frame
+        target = next;
+        start = now;
+    }
+    const int duration = track == Indicator ? 320 : track == Ink ? 180 : 240;
+    if (start < 0 || from == target || now - start >= duration) {
+        value = target;
+        start = -1;
+        return false;
+    }
+    double t = (now - start) / duration;
+    float p = track == Ink ? cubicEase(t, .25, .1, .25, 1) : cubicEase(t, .2, .86, .24, 1.16);
+    float distance = target - from;
+    // Crossing several documents should rebound no farther than a single step.
+    if (track == Indicator && p > 1) distance = std::clamp(distance, -1.f, 1.f);
+    value = target + distance * (p - 1);
+    return true;
+}
 void Glide::advance(double now){
     if(!moving)return;
     float t=(float)((now-stamp)*.001);
@@ -274,7 +299,12 @@ struct Surface {
     bool snapshot(HWND owner){
         if(!owner||IsIconic(owner)||!IsWindowVisible(owner))return false;
         auto r=WindowRect(owner);
-        if(!init(r.dx,r.dy)||!PrintWindow(owner,dc,2)){reset();return false;}
+        if(!init(r.dx,r.dy))return false;
+        // A live print preview already owns a complete client bitmap. Request
+        // that frame and the native child controls without a DWM round trip.
+        if(GetPropW(owner,L"Mo.PrintPreview"))
+            SendMessageW(owner,WM_PRINT,(WPARAM)dc,PRF_CLIENT|PRF_CHILDREN);
+        else if(!PrintWindow(owner,dc,2)){reset();return false;}
         GdiFlush();return true;
     }
     void gaussian(int rad){
@@ -416,6 +446,25 @@ struct Surface {
         g.DrawImage(baked,dx,dy,w0,h0);g.Restore(state);
     }
 };
+// Prepare only the closing tab, once. The title bar can then crossfade
+// the original pixels and this soft copy without filtering a whole frame.
+gp::Bitmap* softTab(gp::Bitmap& image,float sigma){
+    int w=image.GetWidth(),h=image.GetHeight();
+    Surface src,quarter;
+    if(!src.init(w,h))return nullptr;
+    {
+        G g(src.dc);
+        if(g.DrawImage(&image,0,0,w,h)!=gp::Ok)return nullptr;
+    }
+    if(!quarter.defocusQuarter(src,sigma,{0,0,w,h}))return nullptr;
+    auto result=std::make_unique<gp::Bitmap>(w,h,PixelFormat32bppPARGB);
+    gp::Rect bounds(0,0,w,h);
+    gp::BitmapData pixels{};
+    if(result->LockBits(&bounds,gp::ImageLockModeWrite,PixelFormat32bppPARGB,&pixels)!=gp::Ok)return nullptr;
+    quarter.expand((DWORD*)pixels.Scan0,w,h,pixels.Stride/4);
+    result->UnlockBits(&pixels);
+    return result.release();
+}
 // Home hover painting runs synchronously on the UI thread. Share the
 // temporary DIB across links and windows without holding any window DC.
 HDC homeTile(int width,int height){

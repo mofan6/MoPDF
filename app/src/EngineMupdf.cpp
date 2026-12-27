@@ -2949,7 +2949,7 @@ RectF EngineMupdf::PageMediabox(int pageNo) {
 RectF EngineMupdf::PageContentBox(int pageNo, RenderTarget target) {
     auto ctx = Ctx();
 
-    FzPageInfo* pageInfo = GetFzPageInfo(pageNo, false);
+    FzPageInfo* pageInfo = GetFzPageInfo(pageNo, target == RenderTarget::Print);
     if (!pageInfo) {
         // maybe should return a dummy size. not sure how this
         // will play with layout. The page should fail to render
@@ -3036,7 +3036,9 @@ RenderedBitmap* EngineMupdf::RenderPage(RenderPageArgs& args) {
         fzcookie = (fz_cookie*)cookie->GetData();
     }
 
-    FzPageInfo* pageInfo = GetFzPageInfo(pageNo, false, fzcookie);
+    // Printing needs the page and its annotations, not the text, link
+    // and image hit-test indexes used only by the interactive reader.
+    FzPageInfo* pageInfo = GetFzPageInfo(pageNo, args.target == RenderTarget::Print, fzcookie);
     if (!pageInfo || !pageInfo->page) {
         return nullptr;
     }
@@ -3958,6 +3960,10 @@ void EngineMupdfGetAnnotations(EngineBase* engine, Vec<Annotation*>& annotsOut) 
         }
         annotsOut.Append(pi->annotations);
     }
+}
+
+void EngineMupdfReleaseThreadContext(EngineBase* engine) {
+    if (IsOfKind(engine, kindEngineMupdf)) ReleasePerThreadContext(AsEngineMupdf(engine));
 }
 
 bool EngineMupdfHasUnsavedAnnotations(EngineBase* engine) {

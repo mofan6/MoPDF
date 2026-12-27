@@ -239,7 +239,8 @@ bool tabInk(G& g,const wchar_t* label,gp::RectF bounds,int em,C color,int style)
     tint.m[0][0]=color.GetR()/255.f;
     tint.m[1][1]=color.GetG()/255.f;
     tint.m[2][2]=color.GetB()/255.f;
-    tint.m[3][3]=tint.m[4][4]=1.f;
+    tint.m[3][3]=color.GetA()/255.f;
+    tint.m[4][4]=1.f;
     gp::ImageAttributes attr;
     attr.SetColorMatrix(&tint);
     gp::Rect dest(px(bounds.X),px(bounds.Y),w,h);

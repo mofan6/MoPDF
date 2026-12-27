@@ -5,6 +5,7 @@ struct HomeSlide {
     Surface strip,softwareFrame;
     ThemeScene scene;
     int scheme=schemeIndex(),offset=0;
+    bool canvasReady=false;
     double start=0,duration=0,from=0,target=0,carry=0,velocity=0;
     bool play(MainWindow*);
     bool matches(MainWindow* win)const{
@@ -13,6 +14,7 @@ struct HomeSlide {
     }
     void aim(int end){
         int width=strip.w/2;
+        canvasReady=false;
         from=offset;
         target=end;
         duration=(end?575.:505.)*sqrt(fabs(target-from)/width);
@@ -105,6 +107,17 @@ bool drawHomeSlide(MainWindow* win,HDC out,bool painting){
         slide.start=nowMs();
     }
     double t=(nowMs()-slide.start)/slide.duration;
+    // While DirectComposition still covers the canvas, replace the previous
+    // page underneath it. Timer DCs, unlike BeginPaint, cover the entire
+    // client area. Even after a late tick, detach only on a later frame.
+    if(slide.scene.playing&&!slide.canvasReady&&t>=.70){
+        if(!painting){
+            win->buffer->Flush(out);
+            GdiFlush();
+            slide.canvasReady=true;
+        }
+        if(t>=1){slide.offset=(int)slide.target;return true;}
+    }
     if(t>=1)return false;
     slide.velocity=(12*(slide.target-slide.from)*t+slide.carry*(1-4*t))*(1-t)*(1-t)/slide.duration;
     int offset=(int)round(slide.position(t));

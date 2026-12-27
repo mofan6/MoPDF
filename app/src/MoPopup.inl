@@ -125,6 +125,7 @@ struct GlassHost {
     }
     ButtonShape trigger;
     ComPtr<IDCompositionVisual> plate,inkLayer;
+    ComPtr<IDCompositionSurface> printPlate;
     double closeTime()const{return compact?205.:350.;}
     SheetPose origin()const{
         float r=radius*dpi;
@@ -150,6 +151,7 @@ struct GlassHost {
     Rect bounds;
     float dpi=1;
     void prepare(){
+        printPlate.Reset();
         Rect r=WindowRect(h);
         if(framed) r=MapRectToWindow(ClientRect(h),h,HWND_DESKTOP);
         // Toasts live inside the document canvas. Sampling it while zooming
@@ -186,6 +188,7 @@ struct GlassHost {
         }
         software.image.reset();
         inkLayer.Reset();plate.Reset();
+        if(GetPropW(h,L"Mo.PrintPreview"))last.reset();
         if(layer){
             scene.detach();
             if(IsWindow(layer))DestroyWindow(layer);
@@ -195,8 +198,15 @@ struct GlassHost {
     // Compare against the exact backing DIB to separate the controls, including
     // their antialiased edge pixels. The surface and foreground can now move
     // independently without enlarging the type with the glass.
-    bool buildLayers(Surface& content){
+    bool buildLayers(Surface& content,bool reverse){
         auto r=bounds;
+        auto& device=compositor.comp;
+        // Paper and controls change while the preview is open, the frosted
+        // plate does not. Reuse its texture and fade the current face over it.
+        if(reverse&&printPlate&&content.w==r.dx&&content.h==r.dy){
+            return SUCCEEDED(device->CreateVisual(&plate))&&SUCCEEDED(plate->SetContent(printPlate.Get()))&&
+                   SUCCEEDED(device->CreateVisual(&inkLayer))&&compositor.photo(inkLayer.Get(),content);
+        }
         Surface plane,controls;
         if(!plane.init(r.dx,r.dy)||!controls.init(r.dx,r.dy)||content.w!=r.dx||content.h!=r.dy)return false;
         {G g(plane.dc);prep(g,dpi);draw(g,r.dx/dpi,r.dy/dpi);}
@@ -232,15 +242,19 @@ struct GlassHost {
             std::fill_n(out,dx,source[0]);memcpy(out+dx,source,r.dx*4);
             std::fill_n(out+dx+r.dx,dx,source[r.dx-1]);
         }
-        auto& device=compositor.comp;
-        return SUCCEEDED(device->CreateVisual(&plate))&&compositor.photo(plate.Get(),padded)&&
-               SUCCEEDED(device->CreateVisual(&inkLayer))&&compositor.photo(inkLayer.Get(),controls,true);
+        if(FAILED(device->CreateVisual(&plate)))return false;
+        if(!reverse&&GetPropW(h,L"Mo.PrintPreview")){
+            if(!compositor.upload(padded,false,printPlate)||FAILED(plate->SetContent(printPlate.Get()))){
+                printPlate.Reset();return false;
+            }
+        }else if(!compositor.photo(plate.Get(),padded))return false;
+        return SUCCEEDED(device->CreateVisual(&inkLayer))&&compositor.photo(inkLayer.Get(),controls,true);
     }
     bool compose(ThemeScene& tree,HWND target,Surface& content,bool reverse){
         auto r=bounds;
         auto& device=compositor.comp;
         bool reuse=reverse&&opening&&layer&&plate&&inkLayer;
-        if(!reuse&&!buildLayers(content))return false;
+        if(!reuse&&!buildLayers(content,reverse))return false;
         if(FAILED(device->CreateTargetForHwnd(target,TRUE,&tree.target)))return false;
         if(reuse){
             // Reparent the live visual tree in one transaction. Never reveal
@@ -433,6 +447,11 @@ struct GlassHost {
 };
 static std::vector<GlassHost*> hosts;
 static GlassHost* hostFor(HWND h){return (GlassHost*)GetPropW(h,L"Mo.Glass");}
+// Modal windows with live content must capture it before EndDialog hides
+// their children. The entrance snapshot may still contain a loading screen.
+void dismissGlass(HWND h){
+    if(auto host=hostFor(h))host->dismiss();
+}
 static Surface* retainedFrame(HWND h){
     if(auto d=depthOf(h))if(!d->exiting&&!d->inputOnly&&d->valid())return d->backdrop();
     auto a=hostFor(h);

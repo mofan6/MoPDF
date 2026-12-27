@@ -21,7 +21,10 @@ void presentHome(MainWindow* win,HDC dc){
     }
     if(full){
         win->buffer->Flush(out);
-        win->homeSlide.reset();
+        if(win->homeSlide){
+            GdiFlush();
+            win->homeSlide.reset();
+        }
     }
     bool ticking=win->IsCurrentTabShelf()&&Shelf::tickRail(win,dc?nullptr:out);
     if(win->IsCurrentTabShelf())ticking|=Shelf::tickCovers(win,dc?nullptr:out);

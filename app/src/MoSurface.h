@@ -57,6 +57,7 @@ void propertyRow(HDC,HWND,const char*,const char*,RECT,RECT,bool path,bool shade
 void reveal(MainWindow*, const char*,HWND origin=nullptr,int x=-1,int y=-1);
 void dress(HWND,bool modal=false,HWND owner=nullptr,bool largeText=false);
 void glassBackground(HWND,HDC);
+void dismissGlass(HWND);
 struct AboutLinks {
     static constexpr int y=154,w=104,h=36;
     static constexpr int x(int i){return 24+114*i;}

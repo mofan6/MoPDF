@@ -59,46 +59,134 @@ static void RememberPrintPreferences(const PrintData& pd) {
     SaveSettings();
 }
 
+// Workers own their inputs and return through the UI dispatcher. A closing
+// dialog never waits for a slow driver, file open, or page render.
+struct PreviewDevice {
+    HWND dialog;
+    bool initial = false, ready = false, keepPapers = false;
+    PrinterDefaults saved{};
+    std::string name;
+    std::vector<std::wstring> queues;
+    std::unique_ptr<Printer> printer;
+    ScopedMem<DEVMODEW> mode;
+    PrintSheet sheet;
+
+    bool probe(bool validate) {
+        if (!printer || (validate && !ValidatePrinterMode(*printer))) return false;
+        AutoDeleteDC info{CreateICW(nullptr, ToWStrTemp(printer->name), nullptr, printer->devMode)};
+        return sheet.read(info, printer->devMode);
+    }
+
+    void run() {
+        if (initial) {
+            DWORD bytes = 0, count = 0;
+            DWORD flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+            EnumPrintersW(flags, nullptr, 4, nullptr, 0, &bytes, &count);
+            std::vector<BYTE> buffer(bytes);
+            if (bytes && EnumPrintersW(flags, nullptr, 4, buffer.data(), bytes, &bytes, &count)) {
+                auto list = (PRINTER_INFO_4W*)buffer.data();
+                for (DWORD i = 0; i < count; ++i) queues.emplace_back(list[i].pPrinterName);
+            }
+            // Never open an old network queue just because it was in settings.
+            for (auto& queue : queues) {
+                if (name.empty() || lstrcmpiW(queue.c_str(), ToWStrTemp(name.c_str()))) continue;
+                printer.reset(LoadPrinter(name.c_str(), false));
+                if (!printer) break;
+                auto dm = printer->devMode;
+                if (dm->dmFields & DM_COPIES) dm->dmCopies = 1;
+                int paper = FindPreviewPaper(*printer, saved);
+                if (paper >= 0 && (dm->dmFields & DM_PAPERSIZE)) SetPreviewPaper(*dm, printer->papers[paper]);
+                if ((dm->dmFields & DM_ORIENTATION) &&
+                    (saved.orientation == DMORIENT_PORTRAIT || saved.orientation == DMORIENT_LANDSCAPE))
+                    dm->dmOrientation = (short)saved.orientation;
+                if ((ready = probe(true))) return;
+                // Retry with driver defaults before falling back to the system queue.
+                printer.reset(LoadPrinter(name.c_str(), false));
+                if (printer && (printer->devMode->dmFields & DM_COPIES)) printer->devMode->dmCopies = 1;
+                if ((ready = probe(false))) return;
+                break;
+            }
+            auto current = GetDefaultPrinterNameTemp();
+            name = current ? current : "";
+        }
+        bool validate = keepPapers || mode.Get();
+        if (!keepPapers) {
+            printer.reset(LoadPrinter(name.c_str(), false));
+            if (!printer) return;
+            if (mode) printer->SetDevMode(mode.StealData());
+            else if (printer->devMode->dmFields & DM_COPIES) printer->devMode->dmCopies = 1;
+        }
+        ready = probe(validate);
+    }
+};
+
 struct PreviewRender {
-    PrintedPage page;
+    HWND dialog;
+    PrintedSheet page;
     EngineBase* engine;
+    EngineBase* clone = nullptr;
+    bool cloneFirst, hideAnnotations;
+    Vec<SelectionOnPage> selection;
     RenderCancellation cancel;
     std::unique_ptr<RenderedBitmap> image;
-    HANDLE thread = nullptr;
     float factor;
 
-    PreviewRender(PrintData& pd, const PrintSheet& paper, int number, int pixels)
-        : page(pd, paper, number), engine(pd.engine) {
-        factor = (float)std::clamp(pixels, 960, 2600) / std::max(paper.paper.dx, paper.paper.dy);
-    }
-    ~PreviewRender() {
-        if (thread) {
-            cancel.Abort();
-            WaitForSingleObject(thread, INFINITE);
-            CloseHandle(thread);
+    PreviewRender(const PrintData& pd, const PrintSheet& paper, const PrintOrder& order, int index, float scale)
+        : page(pd, paper, order, index), engine(pd.engine), cloneFirst(pd.deferClone),
+          hideAnnotations(pd.engine->hideAnnotations), factor(scale) {
+        engine->AddRef();
+        // The dialog can be gone before a cancelled render unwinds. Copy only
+        // selected fragments on this side, never the whole document selection.
+        if (page.selection) {
+            for (int number : page.numbers) {
+                auto part = std::lower_bound(pd.sel.begin(), pd.sel.end(), number,
+                                             [](const SelectionOnPage& item, int n) { return item.pageNo < n; });
+                while (part != pd.sel.end() && part->pageNo == number) selection.Append(*part++);
+            }
+            page.selection = &selection;
         }
     }
-    static void render(PreviewRender* self) {
-        auto& page = self->page;
+
+    ~PreviewRender() {
+        cancel.Reset();
+        SafeEngineRelease(&clone);
+        SafeEngineRelease(&engine);
+    }
+
+    void run() {
+        if (cloneFirst) {
+            clone = engine->Clone();
+            // The file may have been replaced while the dialog was opening.
+            // Never apply the live document's ranges to an incompatible copy.
+            if (clone && (clone->PageCount() != engine->PageCount() || !clone->AllowsPrinting()))
+                SafeEngineRelease(&clone);
+            if (clone) clone->hideAnnotations = hideAnnotations;
+        }
+        if (cancel.IsAborted()) return;
         auto area = page.sheet.printable;
-        auto px = [&](int n) { return (int)roundf(n * self->factor); };
+        auto px = [&](int n) { return (int)roundf(n * factor); };
         Size size(std::max(1, px(page.sheet.paper.dx)), std::max(1, px(page.sheet.paper.dy)));
         auto bmp = std::make_unique<RenderedBitmap>(CreateMemoryBitmap(size), size);
         AutoDeleteDC dc{CreateCompatibleDC(nullptr)};
         if (!dc || !bmp->IsValid()) return;
         HGDIOBJ old = SelectObject(dc, bmp->GetBitmap());
         PatBlt(dc, 0, 0, size.dx, size.dy, WHITENESS);
-        IntersectClipRect(dc, px(area.x), px(area.y), px(area.x + area.dx), px(area.y + area.dy));
-        bool ok = page.draw(*self->engine, dc, &self->cancel, self->factor);
+        IntersectClipRect(dc, px(area.x), px(area.y), px(area.Right()), px(area.Bottom()));
+        bool ok = page.draw(*(clone ? clone : engine), dc, &cancel, factor);
         SelectObject(dc, old);
         GdiFlush();
-        if (ok) self->image = std::move(bmp);
+        if (ok && !cancel.IsAborted()) image = std::move(bmp);
+    }
+
+    void releaseWorker() {
+        EngineMupdfReleaseThreadContext(engine);
+        if (clone) EngineMupdfReleaseThreadContext(clone);
     }
 };
 
 struct PrintPreview {
     enum { Devices = 26300, Paper, Orientation, Pages, PageList, Scaling, Parity, Copies, Advanced,
-           Prev, Next, Zoom, RenderTimer, MaxRanges = 10 };
+           Prev, Next, Zoom, RenderTimer, Layout, MaxRanges = 10 };
     enum { All, Current, Custom, SelectionOnly };
 
     HWND h = nullptr;
@@ -107,13 +195,19 @@ struct PrintPreview {
     PrintSheet sheet;
     PrintOrder order;
     int current, total, index = 0;
-    bool ready = false, syncing = false, pending = false, enlarged = false;
+    bool ready = false, syncing = false, pending = false, enlarged = false, rotateCells = false;
     float s = 1, w = 0, height = 0, right = 0, row = 0;
     Point pan{}, held{};
     Rect viewport;
-    std::unique_ptr<PreviewRender> job;
-    std::unique_ptr<RenderedBitmap> image;
-    float percent = 0;
+    std::wstring sourcePages;
+    PreviewDevice* device = nullptr;
+    PreviewRender* job = nullptr;
+    bool closing = false;
+    std::unique_ptr<DoubleBuffer> frame;
+    bool frameValid = false;
+    std::unique_ptr<RenderedBitmap> image, previous;
+    int displayed = -1, previousIndex = -1;
+    float percent = 0, previousPercent = 0;
 
     PrintPreview(PrintData& pd, int page) : data(pd), order(pd), current(page), total(pd.engine->PageCount()) {}
     ~PrintPreview() { if (font) DeleteObject(font); }
@@ -123,14 +217,37 @@ struct PrintPreview {
     int selected(int id) { return (int)SendDlgItemMessageW(h, id, CB_GETCURSEL, 0, 0); }
     void choose(int id, int n) { SendDlgItemMessageW(h, id, CB_SETCURSEL, n, 0); }
     int add(int id, const WCHAR* name) { return (int)SendDlgItemMessageW(h, id, CB_ADDSTRING, 0, (LPARAM)name); }
-    float y(int i) const { return 66 + row * i; }
+    bool compact() const { return height < 530; }
+    float y(int i) const { return (compact() ? 61 : 66) + row * i; }
+    float fieldTop(int i) const { return y(i) + (compact() ? 19 : 24); }
+    float fieldHeight() const { return std::clamp(row - 23, 25.f, 32.f); }
     int copies() const { return GetDlgItemInt(h, Copies, nullptr, FALSE); }
+    int sides() const { return data.layout.sides(order.count); }
     void refresh() {
         EnableWindow(control(Prev), index > 0);
-        EnableWindow(control(Next), index + 1 < order.count);
+        EnableWindow(control(Next), index + 1 < sides());
         EnableWindow(control(Zoom), image != nullptr);
-        EnableWindow(control(IDOK), ready && image && copies() > 0 && copies() <= 999);
+        EnableWindow(control(IDOK), ready && image && !job && !pending && copies() > 0 && copies() <= 999);
         InvalidateRect(h, nullptr, FALSE);
+    }
+
+    void scalingOptions() {
+        using Mo::ui;
+        bool multi = data.layout.multiple();
+        SendDlgItemMessageW(h, Scaling, CB_RESETCONTENT, 0, 0);
+        if (multi) {
+            add(Scaling, ui("Fit to cell", "等比缩放"));
+            add(Scaling, ui("Rotate to fit", "自动旋转并缩放"));
+            choose(Scaling, rotateCells ? 1 : 0);
+        } else {
+            add(Scaling, ui("Actual size", "实际大小"));
+            add(Scaling, ui("Shrink oversized pages", "仅缩小过大页面"));
+            add(Scaling, ui("Fit printable area", "适合可打印区域"));
+            choose(Scaling, (int)data.advData.scale);
+        }
+        SetDlgItemTextW(h, Prev, multi ? ui("Prev", "上一面") : ui("Prev", "上一页"));
+        SetDlgItemTextW(h, Next, multi ? ui("Next", "下一面") : ui("Next", "下一页"));
+        InvalidateRect(control(Scaling), nullptr, FALSE);
     }
 
     void init(HWND owner) {
@@ -144,7 +261,8 @@ struct PrintPreview {
         SetWindowTextW(h, ui("Print preview", "打印预览"));
         w = ClientRect(h).dx / s;
         height = ClientRect(h).dy / s;
-        row = (height - 182) / 5;
+        // On a short work area the paper summary shares the title bar.
+        row = (height - (compact() ? 126 : 166)) / 6;
         right = w - 314;
         viewport = Rect(px(22), px(72), px(right - 48), px(height - 148));
         font = CreateFontW(-px(14), 0, 0, 0, FW_MEDIUM, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
@@ -157,9 +275,9 @@ struct PrintPreview {
             return item;
         };
         auto combo = [&](int id, float x, int line, float width, LPCWSTR title) {
-            HWND item = field(id, L"ComboBox", CBS_DROPDOWNLIST | WS_VSCROLL, x, y(line) + 24, width, 250);
+            HWND item = field(id, L"ComboBox", CBS_DROPDOWNLIST | WS_VSCROLL, x, fieldTop(line), width, 250);
             SetPropW(item, L"Mo.PrintField", (HANDLE)title);
-            SendMessageW(item, CB_SETITEMHEIGHT, (WPARAM)-1, px(25));
+            SendMessageW(item, CB_SETITEMHEIGHT, (WPARAM)-1, px(fieldHeight() - 7));
         };
         auto button = [&](int id, float x, float top, float width, LPCWSTR text) {
             field(id, L"Button", BS_PUSHBUTTON, x, top, width, 37, text);
@@ -176,110 +294,152 @@ struct PrintPreview {
         add(Pages, ui("Custom", "指定页码"));
         if (data.sel.size()) add(Pages, ui("Selection", "选中区域"));
         choose(Pages, All);
-        field(PageList, L"Edit", ES_AUTOHSCROLL, right + 151, y(2) + 30, 135, 20);
+        field(PageList, L"Edit", ES_AUTOHSCROLL, right + 151, fieldTop(2) + fieldHeight() / 2 - 10, 135, 20);
         SendDlgItemMessageW(h, PageList, EM_SETLIMITTEXT, 240, 0);
-        combo(Scaling, right, 3, 165, ui("Scaling", "页面缩放"));
-        add(Scaling, ui("Actual size", "实际大小"));
-        add(Scaling, ui("Shrink oversized pages", "仅缩小过大页面"));
-        add(Scaling, ui("Fit printable area", "适合可打印区域"));
-        choose(Scaling, (int)data.advData.scale);
-        combo(Parity, right + 177, 3, 115, ui("Page subset", "单双页"));
+        combo(Layout, right, 3, 165, ui("Layout (cols × rows)", "多页合并（列 × 行）"));
+        for (const auto& grid : printLayouts) {
+            WCHAR label[48]{};
+            swprintf_s(label, L"%d × %d    ·    %d %s", grid.columns, grid.rows, grid.capacity(),
+                       grid.multiple() ? ui("pages", "页") : ui("page", "页"));
+            add(Layout, label);
+        }
+        choose(Layout, 0);
+        combo(Scaling, right, 4, 165, ui("Scaling", "页面缩放"));
+        combo(Parity, right + 177, 4, 115, ui("Page subset", "单双页"));
         add(Parity, ui("All", "全部"));
         add(Parity, ui("Even", "仅偶数页"));
         add(Parity, ui("Odd", "仅奇数页"));
         choose(Parity, 0);
-        field(Copies, L"Edit", ES_NUMBER | ES_CENTER, right + 6, y(4) + 30, 72, 20);
+        field(Copies, L"Edit", ES_NUMBER | ES_CENTER, right + 6, fieldTop(5) + fieldHeight() / 2 - 10, 72, 20);
         SendDlgItemMessageW(h, Copies, EM_SETLIMITTEXT, 3, 0);
         SetDlgItemInt(h, Copies, 1, FALSE);
-        button(Advanced, right + 97, y(4) + 21, 195, ui("System print settings…", "系统打印设置…"));
+        button(Advanced, right + 97, fieldTop(5) + fieldHeight() / 2 - 18.5f, 195, ui("System print settings…", "系统打印设置…"));
         float mid = right / 2;
         float foot = height - 55;
-        button(Prev, mid - 162, foot, 65, ui("Prev", "上一页"));
-        button(Next, mid + 8, foot, 65, ui("Next", "下一页"));
+        button(Prev, mid - 162, foot, 65, L"");
+        button(Next, mid + 8, foot, 65, L"");
+        scalingOptions();
         button(Zoom, mid + 83, foot, 78, ui("Zoom in", "放大"));
         button(IDCANCEL, right, foot, 121, ui("Cancel", "取消"));
         button(IDOK, right + 132, foot, 160, ui("Print", "打印"));
-        SetPropW(h, L"Mo.PrintPreview", (HANDLE)1);
-        Mo::dress(h, false, owner, true);
-        // Local and connected queues, including Print to PDF. Level 4 avoids
-        // opening every remote printer while populating the dropdown.
-        DWORD bytes = 0, count = 0;
-        DWORD flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
-        EnumPrintersW(flags, nullptr, 4, nullptr, 0, &bytes, &count);
-        std::vector<BYTE> buffer(bytes);
-        if (bytes && EnumPrintersW(flags, nullptr, 4, buffer.data(), bytes, &bytes, &count)) {
-            auto list = (PRINTER_INFO_4W*)buffer.data();
-            for (DWORD i = 0; i < count; i++) add(Devices, list[i].pPrinterName);
+        if (!SetPropW(h, L"Mo.PrintPreview", (HANDLE)this)) {
+            EndDialog(h, IDCANCEL);
+            return;
         }
-        // Never open a queue from a settings file unless Windows still lists it.
-        // This also avoids connecting to an obsolete network share on startup.
-        auto saved = gGlobalPrefs->printerDefaults.printerName;
-        if (!str::IsEmpty(saved))
-            selectQueue((int)SendDlgItemMessageW(h, Devices, CB_FINDSTRINGEXACT, -1, (LPARAM)ToWStrTemp(saved)), true);
-        if (!ready) selectPrinter(GetDefaultPrinterNameTemp());
-        if (!data.printer && !count) choose(Devices, add(Devices, ui("No printer", "未找到打印机")));
-        SetFocus(control(Devices));
+        auto query = new PreviewDevice;
+        query->initial = true;
+        query->saved = gGlobalPrefs->printerDefaults;
+        if (query->saved.printerName) query->name = query->saved.printerName;
+        query->saved.printerName = query->saved.printScale = nullptr;
+        choose(Devices, add(Devices, ui("Finding printers…", "正在获取打印机…")));
+        choose(Paper, add(Paper, L"A4"));
+        choose(Orientation, 0);
+        syncing = false;
+        startDevice(query);
+        Mo::dress(h, false, owner, true);
+        SetFocus(control(Layout));
     }
 
-    void selectQueue(int n, bool restore = false) {
+    // A task is owned by the dispatcher until delivery, including after a
+    // cancel. The receiving dialog checks identity in case Windows reused h.
+    template<class Task> static void deliver(Task* task) {
+        std::unique_ptr<Task> owner(task);
+        auto preview = (PrintPreview*)GetPropW(task->dialog, L"Mo.PrintPreview");
+        if (preview && !preview->closing) preview->complete(task);
+    }
+
+    template<class Task> static void deliveredAsync(Task* task) {
+        // The result still owns an engine until it has been consumed or dropped.
+        deliver(task);
+        AtomicIntDec(&gDangerousThreadCount);
+    }
+
+    template<class Task> static void worker(Task* task) {
+        {
+            ScopedCom com;
+            task->run();
+            if constexpr (std::is_same_v<Task, PreviewRender>) task->releaseWorker();
+        }
+        uitask::Post(MkFunc0<Task>(deliveredAsync<Task>, task), nullptr);
+    }
+
+    template<class Task> void launch(Task* task, const char* name, bool background = true) {
+        task->dialog = h;
+        if (background) {
+            AtomicIntInc(&gDangerousThreadCount);
+            HANDLE thread = StartThread(MkFunc0<Task>(worker<Task>, task), name);
+            if (thread) {
+                CloseHandle(thread);
+                return;
+            }
+            AtomicIntDec(&gDangerousThreadCount);
+        }
+        task->run();
+        deliver(task);
+    }
+
+    void selectQueue(int n) {
         if (n < 0) return;
         int len = (int)SendDlgItemMessageW(h, Devices, CB_GETLBTEXTLEN, n, 0);
         if (len <= 0) return;
         std::vector<WCHAR> text(len + 1);
         if (SendDlgItemMessageW(h, Devices, CB_GETLBTEXT, n, (LPARAM)text.data()) == CB_ERR) return;
-        std::string name = ToUtf8Temp(text.data());
-        selectPrinter(name.c_str(), restore);
-        // Retry the current driver defaults before trying the system queue.
-        if (restore && data.printer && !ready) selectPrinter(name.c_str());
+        auto query = new PreviewDevice;
+        query->name = ToUtf8Temp(text.data());
+        startDevice(query);
     }
 
-    void selectPrinter(const char* name, bool restore = false) {
-        auto printer = NewPrinter(name);
-        delete data.printer;
-        data.printer = printer;
-        if (printer) {
-            auto dm = printer->devMode;
-            if (dm->dmFields & DM_COPIES) dm->dmCopies = 1;
-            if (restore) {
-                const auto& saved = gGlobalPrefs->printerDefaults;
-                int paper = FindPreviewPaper(*printer, saved);
-                if (paper >= 0 && (dm->dmFields & DM_PAPERSIZE))
-                    SetPreviewPaper(*dm, printer->papers[paper]);
-                if ((dm->dmFields & DM_ORIENTATION) &&
-                    (saved.orientation == DMORIENT_PORTRAIT || saved.orientation == DMORIENT_LANDSCAPE))
-                    dm->dmOrientation = (short)saved.orientation;
-            }
-        }
-        updateDevice(restore);
-    }
-
-    void updateDevice(bool restoring = false) {
-        syncing = true;
-        sheet = PrintSheet{};
+    void startDevice(PreviewDevice* query) {
+        device = query;
         ready = false;
+        if (job) job->cancel.Abort();
+        pending = false;
+        KillTimer(h, RenderTimer);
+        for (int id : {Devices, Paper, Orientation, Copies, Advanced}) EnableWindow(control(id), FALSE);
+        if (query->initial) reload();
+        else refresh();
+        launch(query, "PrintDevice");
+    }
+
+    void complete(PreviewDevice* query) {
+        if (device != query) return;
+        device = nullptr;
+        syncing = true;
+        if (query->initial) {
+            SendDlgItemMessageW(h, Devices, CB_RESETCONTENT, 0, 0);
+            for (auto& name : query->queues) add(Devices, name.c_str());
+            if (!query->printer && query->queues.empty())
+                choose(Devices, add(Devices, Mo::ui("No printer", "未找到打印机")));
+        }
+        delete data.printer;
+        data.printer = query->printer.release();
+        ready = query->ready;
+        sheet = ready ? query->sheet : PrintSheet{};
         auto printer = data.printer;
-        SendDlgItemMessageW(h, Paper, CB_RESETCONTENT, 0, 0);
+        if (!query->keepPapers) SendDlgItemMessageW(h, Paper, CB_RESETCONTENT, 0, 0);
         if (printer) {
             auto name = ToWStrTemp(printer->name);
             int id = (int)SendDlgItemMessageW(h, Devices, CB_FINDSTRINGEXACT, -1, (LPARAM)name);
             choose(Devices, id == CB_ERR ? add(Devices, name) : id);
-            if (!ValidatePrinterMode(*printer) && restoring) {
-                syncing = false;
-                return;
-            }
             auto dm = printer->devMode;
-            AutoDeleteDC info{CreateICW(nullptr, name, nullptr, dm)};
-            ready = sheet.read(info, dm);
+            int paper = -1;
             for (int i = 0; i < printer->nPaperSizes; ++i) {
-                add(Paper, ToWStrTemp(printer->paperNames[i]));
-                if ((dm->dmFields & DM_PAPERSIZE) && printer->papers[i] == (WORD)dm->dmPaperSize) choose(Paper, i);
+                if (!query->keepPapers) add(Paper, ToWStrTemp(printer->paperNames[i]));
+                if ((dm->dmFields & DM_PAPERSIZE) && printer->papers[i] == (WORD)dm->dmPaperSize) paper = i;
             }
-            if (selected(Paper) < 0) choose(Paper, add(Paper, Mo::ui("Custom", "自定义")));
+            if (paper == -1) {
+                paper = printer->nPaperSizes;
+                if (SendDlgItemMessageW(h, Paper, CB_GETCOUNT, 0, 0) <= paper)
+                    add(Paper, Mo::ui("Custom", "自定义"));
+            }
+            choose(Paper, paper);
             SetDlgItemInt(h, Copies, (dm->dmFields & DM_COPIES) ? std::max(1, (int)dm->dmCopies) : 1, FALSE);
         } else {
             choose(Paper, add(Paper, L"A4"));
         }
         choose(Orientation, sheet.portrait ? 0 : 1);
+        EnableWindow(control(Devices), TRUE);
+        EnableWindow(control(Advanced), TRUE);
         EnableWindow(control(Paper), ready);
         EnableWindow(control(Orientation), ready);
         EnableWindow(control(Copies), ready && (printer->devMode->dmFields & DM_COPIES));
@@ -336,48 +496,118 @@ struct PrintPreview {
         if (which != Custom) SetDlgItemTextW(h, PageList, rangeText().c_str());
         EnableWindow(control(PageList), which != SelectionOnly);
         EnableWindow(control(Parity), which != SelectionOnly);
-        data.advData.scale = (PrintScaleAdv)selected(Scaling);
+        // The fit used for a grid never replaces the saved single-page scale.
+        if (data.layout.multiple()) rotateCells = selected(Scaling) == 1;
+        else data.advData.scale = (PrintScaleAdv)selected(Scaling);
+        data.advData.autoRotate = !data.layout.multiple() || rotateCells;
         data.advData.range = (PrintRangeAdv)selected(Parity);
         order = PrintOrder(data);
         syncing = false;
-        request(reset ? 0 : index);
+        request(reset ? 0 : index, true);
     }
 
-    void request(int next) {
+    std::wstring sourceLabel() const {
+        auto grid = data.layout;
+        int count = grid.filled(order.count, index);
+        if (!count || (!grid.multiple() && order.count == total && order.page(index) == index + 1)) return {};
+        int start = index * grid.capacity();
+        std::wstring result = Mo::ui("Source pages", "文档页码");
+        result += L"   ";
+        for (int i = 0; i < count;) {
+            if (i) result += L", ";
+            int first = order.page(start + i++);
+            result += std::to_wstring(first);
+            if (i == count) break;
+            int step = order.page(start + i) - first;
+            if (abs(step) != 1) continue;
+            int last = first;
+            while (i < count && order.page(start + i) - last == step) last = order.page(start + i++);
+            result += L"–" + std::to_wstring(last);
+        }
+        return result;
+    }
+
+    void request(int next, bool optionsChanged = false) {
+        KillTimer(h, RenderTimer);
         if (job) job->cancel.Abort();
-        image.reset();
         pan = {};
-        index = std::clamp(next, 0, std::max(order.count - 1, 0));
-        pending = order.count > 0;
+        if (optionsChanged) {
+            previous.reset();
+            displayed = previousIndex = -1;
+        }
+        index = std::clamp(next, 0, std::max(sides() - 1, 0));
+        sourcePages = sourceLabel();
+        // Retain a single neighbouring side so flipping back or reversing a
+        // wheel gesture never requires re-rendering the same PDF pages.
+        if (index == previousIndex) {
+            std::swap(image, previous);
+            std::swap(displayed, previousIndex);
+            std::swap(percent, previousPercent);
+        }
+        pending = order.count > 0 && index != displayed;
+        if (!order.count) image.reset();
+        // Keep the last complete sheet on screen until its replacement is
+        // ready. An old bitmap must never authorize printing changed options.
         refresh();
-        if (job || pending) {
-            if (!SetTimer(h, RenderTimer, 15, nullptr)) {
-                job.reset();
-                tick(true);
+        if (!pending || job) return;
+        // A slow driver should not prevent an offline A4 preview.
+        if (device && SetTimer(h, RenderTimer, 95, nullptr)) return;
+        if (GetFocus() == control(PageList) && SetTimer(h, RenderTimer, 65, nullptr)) return;
+        render();
+    }
+
+    float fitScale(Size paper) const {
+        return std::min((viewport.dx - px(36.f)) / (float)paper.dx,
+                        (viewport.dy - px(36.f)) / (float)paper.dy);
+    }
+
+    void render() {
+        KillTimer(h, RenderTimer);
+        if (!pending || job || closing) return;
+        pending = false;
+        float scale = std::min(fitScale(sheet.paper) * (enlarged ? 2.f : 1.f),
+                               2600.f / std::max(sheet.paper.dx, sheet.paper.dy));
+        job = new PreviewRender(data, sheet, order, index, scale);
+        launch(job, "PrintPreview", data.background || IsOfKind(data.engine, kindEngineMupdf));
+    }
+
+    void complete(PreviewRender* finished) {
+        if (job != finished) return;
+        job = nullptr;
+        if (finished->cloneFirst) {
+            data.deferClone = false;
+            if (finished->clone) {
+                std::swap(data.engine, finished->clone);
+                data.background = true;
             }
         }
+        if (!finished->cancel.IsAborted()) {
+            if (displayed >= 0 && image) {
+                previous = std::move(image);
+                previousIndex = displayed;
+                previousPercent = percent;
+            }
+            image = std::move(finished->image);
+            displayed = image ? index : -1;
+            percent = finished->page.percent;
+        }
+        if (pending) render();
+        else refresh();
     }
 
-    // Coalesce rapid page changes. Only the active page has a bitmap, and
-    // cancellation is joined before the document can be handed to the spooler.
-    void tick(bool sync = false) {
-        if (job && job->thread && WaitForSingleObject(job->thread, 0) == WAIT_TIMEOUT) return;
-        if (job && job->cancel.IsAborted()) job.reset();
-        if (!job && pending) {
-            pending = false;
-            job = std::make_unique<PreviewRender>(data, sheet, order.page(index), 2 * std::max(viewport.dx, viewport.dy));
-            if (!sync && data.background)
-                job->thread = StartThread(MkFunc0(PreviewRender::render, job.get()), "PrintPreview");
-            if (job->thread) return;
-            PreviewRender::render(job.get());
-        }
-        if (job) {
-            image = std::move(job->image);
-            percent = job->page.percent;
-            job.reset();
-        }
+    void stopWork() {
+        closing = true;
         KillTimer(h, RenderTimer);
-        refresh();
+        if (job) job->cancel.Abort();
+        job = nullptr;
+        device = nullptr;
+    }
+
+    void close(int result) {
+        if (closing) return;
+        stopWork();
+        Mo::dismissGlass(h);
+        EndDialog(h, result);
     }
 
     void applyCopies() {
@@ -412,7 +642,9 @@ struct PrintPreview {
         args.nStartPage = START_PAGE_GENERAL;
         auto options = data.advData;
         ScopedMem<DLGTEMPLATE> dlgTemplate;
-        HPROPSHEETPAGE advancedSheet = CreatePrintAdvancedPropSheet(&options, dlgTemplate);
+        // Our extra tab exposes single-page scaling. A grid has its own fit
+        // options in the preview. Keep all native printer tabs available.
+        HPROPSHEETPAGE advancedSheet = data.layout.multiple() ? nullptr : CreatePrintAdvancedPropSheet(&options, dlgTemplate);
         args.lphPropertyPages = &advancedSheet;
         args.nPropertyPages = advancedSheet ? 1 : 0;
         if (data.printer) {
@@ -447,20 +679,18 @@ struct PrintPreview {
             if (length < limit) name = ToUtf8Temp(text, length);
         }
         GlobalUnlock(args.hDevNames);
-        std::unique_ptr<Printer> printer(NewPrinter(name));
-        if (!printer) return problem();
+        if (str::IsEmpty(name)) return problem();
+        auto query = std::make_unique<PreviewDevice>();
+        query->name = name;
         if (args.hDevMode) {
             auto mode = (DEVMODEW*)GlobalLock(args.hDevMode);
-            auto copy = ValidPrinterMode(mode, GlobalSize(args.hDevMode))
-                            ? (DEVMODEW*)memdup(mode, mode->dmSize + mode->dmDriverExtra) : nullptr;
+            if (ValidPrinterMode(mode, GlobalSize(args.hDevMode)))
+                query->mode.Set((DEVMODEW*)memdup(mode, mode->dmSize + mode->dmDriverExtra));
             if (mode) GlobalUnlock(args.hDevMode);
-            if (!copy) return problem();
-            printer->SetDevMode(copy);
+            if (!query->mode) return problem();
         }
-        delete data.printer;
-        data.printer = printer.release();
         syncing = true;
-        choose(Scaling, (int)options.scale);
+        if (!data.layout.multiple()) choose(Scaling, (int)options.scale);
         choose(Parity, (int)options.range);
         if (args.Flags & PD_SELECTION) choose(Pages, SelectionOnly);
         else if (args.nPageRanges && ((args.Flags & PD_PAGENUMS) ||
@@ -471,12 +701,15 @@ struct PrintPreview {
             SetDlgItemTextW(h, PageList, rangeText().c_str());
         } else choose(Pages, (args.Flags & PD_CURRENTPAGE) ? Current : All);
         index = 0;
-        updateDevice();
+        syncing = false;
+        startDevice(query.release());
     }
 
     Rect paperRect() {
-        const auto& paper = sheet.paper;
-        float ratio = std::min((viewport.dx - px(36.f)) / (float)paper.dx, (viewport.dy - px(36.f)) / (float)paper.dy);
+        // During an orientation change the visible bitmap still has its
+        // original aspect ratio until the new paper is fully rendered.
+        Size paper = image ? image->GetSize() : sheet.paper;
+        float ratio = fitScale(paper);
         if (enlarged) ratio *= 2;
         int dx = (int)roundf(paper.dx * ratio), dy = (int)roundf(paper.dy * ratio);
         int mx = std::max(0, (dx - viewport.dx) / 2 + px(10));
@@ -486,10 +719,16 @@ struct PrintPreview {
         return Rect(viewport.x + (viewport.dx - dx) / 2 + pan.x, viewport.y + (viewport.dy - dy) / 2 + pan.y, dx, dy);
     }
 
-    void paint(HDC out) {
+    void paint(HDC out, bool snapshot = false) {
         using namespace Mo;
-        DoubleBuffer buffer(h, ClientRect(h));
-        HDC dc = buffer.GetDC();
+        // Glass flyouts and the departure layer ask for WM_PRINTCLIENT. Give
+        // them the displayed frame, including the last completed preview.
+        if (snapshot && frameValid) {
+            frame->Flush(out);
+            return;
+        }
+        if (!frame) frame = std::make_unique<DoubleBuffer>(h, ClientRect(h), true);
+        HDC dc = frame->GetDC();
         glassBackground(h, dc);
         auto& theme = colors();
         auto paper = paperRect();
@@ -506,24 +745,41 @@ struct PrintPreview {
             label(right + 177, 1, caption(Orientation));
             label(right, 2, caption(Pages));
             label(right + 145, 2, ui("Page numbers", "页码"));
-            label(right, 3, caption(Scaling));
-            label(right + 177, 3, caption(Parity));
-            label(right, 4, ui("Copies", "份数"));
-            WCHAR summary[140]{};
-            swprintf_s(summary, L"%.1f × %.1f mm    ·    %.1f%%",
-                       sheet.paper.dx * 25.4 / sheet.dpi(), sheet.paper.dy * 25.4 / sheet.dpi(), percent);
-            const WCHAR* detail = !ready ? ui("No available printer · A4 preview", "暂无可用打印机 · A4 预览")
-                                 : copies() < 1 || copies() > 999 ? ui("Enter 1–999 copies", "份数须在 1–999 之间")
-                                 : image ? summary : L"";
-            text(g, detail, right, height - 98, 292, 28, 13, ink(theme.accent), true);
-            WCHAR counter[96]{};
-            swprintf_s(counter, L"%d / %d", order.count ? index + 1 : 0, order.count);
-            text(g, counter, right / 2 - 96, height - 55, 104, 37, 13, ink(theme.fg), true, true);
-            if (order.count && (order.count != total || order.page(index) != index + 1)) {
-                std::wstring currentLabel = ui("Source page", "文档页码");
-                currentLabel += L"   " + std::to_wstring(order.page(index));
-                text(g, currentLabel.c_str(), 198, 0, right - 204, 56, 13, ink(theme.low));
+            label(right, 3, caption(Layout));
+            label(right, 4, caption(Scaling));
+            label(right + 177, 4, caption(Parity));
+            label(right, 5, ui("Copies", "份数"));
+            auto grid = data.layout;
+            int filled = grid.filled(order.count, index);
+            float top = fieldTop(3), badge = fieldHeight();
+            box(g, right + 177, top, 115, badge, 9, ink(theme.accent, 15));
+            float dx = (sheet.portrait ? .6f : .78f) * badge / grid.columns;
+            float dy = (sheet.portrait ? .78f : .6f) * badge / grid.rows;
+            for (int slot = 0; slot < grid.capacity(); ++slot) {
+                float x = right + 199 + (slot % grid.columns - grid.columns * .5f) * dx;
+                float y0 = top + badge / 2 + (slot / grid.columns - grid.rows * .5f) * dy;
+                box(g, x + .8f, y0 + .8f, dx - 1.6f, dy - 1.6f, 1.4f, ink(theme.accent, slot < filled ? 188 : 39));
             }
+            std::wstring sideCount = std::to_wstring(sides()) + L" " + (sides() == 1 ? ui("side", "面") : ui("sides", "面"));
+            text(g, sideCount.c_str(), right + 215, top, 73, badge, 13, ink(theme.accent), true, true);
+            WCHAR summary[140]{};
+            if (grid.multiple()) {
+                swprintf_s(summary, L"%.1f × %.1f mm    ·    %d %s", sheet.paper.dx * 25.4 / sheet.dpi(),
+                           sheet.paper.dy * 25.4 / sheet.dpi(), order.count, order.count == 1 ? ui("page", "页") : ui("pages", "页"));
+            } else {
+                swprintf_s(summary, L"%.1f × %.1f mm    ·    %.1f%%",
+                           sheet.paper.dx * 25.4 / sheet.dpi(), sheet.paper.dy * 25.4 / sheet.dpi(), percent);
+            }
+            const WCHAR* detail = device ? ui("Reading printer settings", "正在读取打印机设置")
+                                 : !ready ? ui("No available printer · A4 preview", "暂无可用打印机 · A4 预览")
+                                 : copies() < 1 || copies() > 999 ? ui("Enter 1–999 copies", "份数须在 1–999 之间")
+                                 : pending || job ? ui("Updating preview", "正在更新预览")
+                                 : image ? summary : L"";
+            text(g, detail, right, compact() ? 14 : height - 98, compact() ? 246 : 292, 28, 13, ink(theme.accent), true);
+            WCHAR counter[96]{};
+            swprintf_s(counter, L"%d / %d", order.count ? index + 1 : 0, sides());
+            text(g, counter, right / 2 - 96, height - 55, 104, 37, 13, ink(theme.fg), true, true);
+            text(g, sourcePages.c_str(), 198, 0, right - 204, 56, 13, ink(theme.low));
             box(g, 18, 68, right - 40, height - 140, 13, ink(theme.canvas, 218), ink(theme.fg, 18));
             g.SetClip(gp::RectF(viewport.x / s, viewport.y / s, viewport.dx / s, viewport.dy / s));
             if (image) {
@@ -544,28 +800,29 @@ struct PrintPreview {
             image->Blit(dc, paper);
             RestoreDC(dc, old);
         }
-        buffer.Flush(out);
+        frameValid = frame->hdcBuffer != nullptr;
+        frame->Flush(out);
     }
 
     bool command(int id, int code) {
-        if (id == IDCANCEL) { EndDialog(h, IDCANCEL); return true; }
-        if (syncing) return false;
+        if (id == IDCANCEL) { close(IDCANCEL); return true; }
+        if (syncing || closing) return false;
+        if (device && (id == Devices || id == Paper || id == Orientation || id == Advanced)) return true;
         if (id == IDOK) {
             // Enter inside an edit box commits the edit; printing requires the
             // actual Print button. Escape always cancels without saving settings.
             if (GetFocus() == control(PageList) || GetFocus() == control(Copies)) {
                 SetFocus(control(IDOK));
-            } else if (ready && image && IsWindowEnabled(control(IDOK))) {
+            } else if (ready && image && !pending && !job && IsWindowEnabled(control(IDOK))) {
                 applyCopies();
-                EndDialog(h, IDOK);
+                close(IDOK);
             }
         } else if (id == Advanced) advanced();
         else if (id == Prev || id == Next) request(index + (id == Next ? 1 : -1));
         else if (id == Zoom) {
             enlarged = !enlarged;
-            pan = {};
             SetDlgItemTextW(h, Zoom, enlarged ? Mo::ui("Fit", "整页") : Mo::ui("Zoom in", "放大"));
-            InvalidateRect(h, nullptr, FALSE);
+            request(index, true);
         } else if (id == Copies && code == EN_CHANGE) refresh();
         else if (id == PageList && code == EN_CHANGE) {
             choose(Pages, Custom);
@@ -573,6 +830,15 @@ struct PrintPreview {
         } else if (code == CBN_SELCHANGE) {
             if (id == Devices) {
                 selectQueue(selected(Devices));
+            } else if (id == Layout) {
+                int n = selected(Layout);
+                if (n < 0 || n >= dimof(printLayouts)) return true;
+                int first = index * data.layout.capacity();
+                bool wasMulti = data.layout.multiple();
+                data.layout = printLayouts[n];
+                index = first / data.layout.capacity();
+                if (wasMulti != data.layout.multiple()) scalingOptions();
+                reload();
             } else if (data.printer && (id == Paper || id == Orientation)) {
                 applyCopies();
                 auto mode = data.printer->devMode;
@@ -584,7 +850,11 @@ struct PrintPreview {
                     mode->dmFields |= DM_ORIENTATION;
                     mode->dmOrientation = selected(Orientation) == 0 ? DMORIENT_PORTRAIT : DMORIENT_LANDSCAPE;
                 }
-                updateDevice();
+                auto query = new PreviewDevice;
+                query->keepPapers = true;
+                query->printer.reset(data.printer);
+                data.printer = nullptr;
+                startDevice(query);
             } else {
                 reload(id != Scaling);
                 if (id == Pages && selected(Pages) == Custom) {
@@ -607,21 +877,23 @@ struct PrintPreview {
         }
         if (!self) return FALSE;
         switch (msg) {
-            case WM_CLOSE: EndDialog(h, IDCANCEL); return TRUE;
+            case WM_CLOSE: self->close(IDCANCEL); return TRUE;
             case WM_DESTROY:
-                KillTimer(h, RenderTimer);
-                for (int id : {Devices, Paper, Orientation, Pages, Scaling, Parity})
+                self->stopWork();
+                self->frame.reset();
+                self->frameValid = false;
+                for (int id : {Devices, Paper, Orientation, Pages, Layout, Scaling, Parity})
                     RemovePropW(self->control(id), L"Mo.PrintField");
                 RemovePropW(h, L"Mo.PrintPreview");
                 SetWindowLongPtrW(h, DWLP_USER, 0);
                 return FALSE;
             case WM_TIMER:
                 if (wp != RenderTimer) return FALSE;
-                self->tick();
+                self->render();
                 return TRUE;
             case WM_COMMAND: return self->command(LOWORD(wp), HIWORD(wp));
             case WM_PRINTCLIENT:
-                if (wp) self->paint((HDC)wp);
+                if (wp) self->paint((HDC)wp, true);
                 return TRUE;
             case WM_PAINT: {
                 PAINTSTRUCT ps{};
@@ -646,7 +918,7 @@ struct PrintPreview {
                 if (!self->viewport.Contains(pos.x, pos.y)) return FALSE;
                 int direction = GET_WHEEL_DELTA_WPARAM(wp) < 0 ? 1 : -1;
                 int next = self->index + direction;
-                if (next >= 0 && next < self->order.count) self->request(next);
+                if (next >= 0 && next < self->sides()) self->request(next);
                 return TRUE;
             }
             case WM_LBUTTONDOWN:

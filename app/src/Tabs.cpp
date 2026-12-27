@@ -74,7 +74,11 @@ static void ShowTabBar(MainWindow* win, bool show) {
         return;
     }
     win->tabsVisible = show;
-    win->tabsCtrl->SetIsVisible(show);
+    auto strip = win->tabsCtrl;
+    // The document is already gone. Keep just the outgoing pixels in the
+    // caption until the last frame, with the empty strip hit-transparent.
+    strip->hideAfterFold = !show && strip->inTitleBar && strip->fold && !strip->TabCount();
+    if (!strip->hideAfterFold) strip->SetIsVisible(show);
     RelayoutWindow(win);
 }
 

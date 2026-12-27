@@ -56,16 +56,26 @@ static void paintCover(G& g, const Rect& r, float dpi, Cover* slot, gp::Bitmap* 
     gp::SolidBrush clear(ink(c.tile));
     g.FillRectangle(&clear,r.x,r.y,r.dx,r.dy);
     box(g,l,t,w,h,10*dpi,ink(ground));
+    // Decoding can finish during a slide, before the first visible fade
+    // frame. Retain the placeholder until the cover actually replaces it.
+    float a=slot && slot->image ? std::clamp(slot->fade.val(),0.f,1.f) : 0.f;
+    if (slot && !icon && a<1) {
+        float ph=h*.79f, pw=ph*.70f;
+        auto alpha=[&](int strength){return (int)roundf(strength*(1-a));};
+        box(g,cx-pw/2,cy-ph/2,pw,ph,3*dpi,ink(c.tile,alpha(176)),ink(c.accent,alpha(30)));
+        box(g,cx-pw*.29f,cy-ph*.25f,pw*.58f,2*dpi,dpi,ink(c.accent,alpha(46)));
+        box(g,cx-pw*.18f,cy-ph*.14f,pw*.36f,2*dpi,dpi,ink(c.accent,alpha(35)));
+    }
     if (!slot) {
         g.TranslateTransform(cx,cy);
         float scale=std::min(1.45f*dpi,h/58);
         g.ScaleTransform(scale,scale);
         folderIcon(g,-21,-23);
-    } else if (auto image = slot->image.get()) {
+    } else if (a>0) {
+        auto image = slot->image.get();
         int iw=image->GetWidth(), ih=image->GetHeight();
         float scale=std::min((w-20*dpi)/iw,(h-17*dpi)/ih);
         int dx=std::max(1,int(roundf(iw*scale))), dy=std::max(1,int(roundf(ih*scale)));
-        float a=std::clamp(slot->fade.val(),0.f,1.f);
         int x=int(roundf(cx-dx*.5f)), y=int(roundf(cy-dy*.5f+(3*(1-a)-.7f)*dpi));
         // Short, diffuse contact shadow. No colored overlay on the page.
         for (int k=4; k>=1; --k) {
@@ -92,11 +102,6 @@ static void paintCover(G& g, const Rect& r, float dpi, Cover* slot, gp::Bitmap* 
         g.SetInterpolationMode(gp::InterpolationModeHighQualityBicubic);
         g.SetPixelOffsetMode(gp::PixelOffsetModeHalf);
         g.DrawImage(icon,int(roundf(cx-size*.5f)),int(roundf(cy-size*.5f)),size,size);
-    } else {
-        float ph=h*.79f, pw=ph*.70f;
-        box(g,cx-pw/2,cy-ph/2,pw,ph,3*dpi,ink(c.tile,176),ink(c.accent,30));
-        box(g,cx-pw*.29f,cy-ph*.25f,pw*.58f,2*dpi,dpi,ink(c.accent,46));
-        box(g,cx-pw*.18f,cy-ph*.14f,pw*.36f,2*dpi,dpi,ink(c.accent,35));
     }
     g.Restore(state);
 }
