@@ -375,8 +375,8 @@ void SetToolbarButtonEnableState(MainWindow* win, int cmdId, bool isEnabled) {
 }
 
 static int ToolbarHeight(HWND hwnd) {
-    // Keep the 36 DIP controls centered. Only the floating bar loses 4 DIP per side.
-    return DpiScale(hwnd, gGlobalPrefs->floatingToolbar ? 49 : 57);
+    // Leave the 36 DIP controls at full size, with room for the rim and progress line.
+    return DpiScale(hwnd, gGlobalPrefs->floatingToolbar ? 45 : 49);
 }
 
 void Mo::updateDockHeight(MainWindow* win) {

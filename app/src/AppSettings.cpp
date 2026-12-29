@@ -525,6 +525,7 @@ static void ReloadSettings() {
     const char* uiLanguage = str::DupTemp(gGlobalPrefs->uiLanguage);
     bool showToolbar = gGlobalPrefs->showToolbar;
     bool floatingToolbar = gGlobalPrefs->floatingToolbar;
+    int toolbarOverrides = gGlobalPrefs->toolbarOverrides;
     bool seamless = gGlobalPrefs->seamlessContinuous;
     Size fixedGap = gGlobalPrefs->fixedPageUI.pageSpacing;
     Size comicGap = gGlobalPrefs->comicBookUI.pageSpacing;
@@ -551,6 +552,9 @@ static void ReloadSettings() {
     for (MainWindow* win : gWindows) {
         if (gGlobalPrefs->showToolbar != showToolbar || gGlobalPrefs->floatingToolbar != floatingToolbar) {
             ShowOrHideToolbar(win);
+        }
+        if (gGlobalPrefs->toolbarOverrides != toolbarOverrides) {
+            Mo::layoutDock(win);
         }
         UpdateFavoritesTree(win);
         UpdateControlsColors(win);

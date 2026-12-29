@@ -14,7 +14,7 @@ struct Spring {
 // Moect's annual report selector. The indicator travels in tab units, so
 // relayout, DPI changes and right-to-left layouts share the same timeline.
 struct SegmentMotion {
-    enum Track { Indicator, Ink, Feedback };
+    enum Track { Indicator, Ink };
     float value = 0, from = 0, target = 0;
     double start = -1;
     bool advance(float next, double now, Track track, bool snap = false);

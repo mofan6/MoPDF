@@ -177,6 +177,7 @@ static void TestPreferenceMemory() {
     auto prefs = NewGlobalPrefs(nullptr);
     CHECK(prefs->showToolbar && !prefs->floatingToolbar && !prefs->seamlessContinuous);
     CHECK(prefs->floatingToolbarX == .5f && prefs->floatingToolbarY == 1.f && !prefs->floatingToolbarCollapsed);
+    CHECK(prefs->toolbarOverrides == 0);
     auto& a = prefs->annotations;
     CHECK(a.markerColor == 0xffe24e && a.markerWidth == 14 && a.markerOpacity == 108);
     CHECK(a.penColor == 0x2964dc && a.penWidth == 3 && a.penOpacity == 255 && a.toolShape == 0);
@@ -188,6 +189,7 @@ static void TestPreferenceMemory() {
     prefs->floatingToolbarX = .125f;
     prefs->floatingToolbarY = .75f;
     prefs->floatingToolbarCollapsed = true;
+    prefs->toolbarOverrides = 0x425;
     a.markerColor = 0x74c69d;
     a.markerWidth = 10;
     a.markerOpacity = 64;
@@ -207,6 +209,7 @@ static void TestPreferenceMemory() {
     bytes.Free();
     CHECK(restored->floatingToolbar && !restored->seamlessContinuous);
     CHECK(restored->floatingToolbarX == .125f && restored->floatingToolbarY == .75f && restored->floatingToolbarCollapsed);
+    CHECK(restored->toolbarOverrides == 0x425);
     auto& ink = restored->annotations;
     CHECK(ink.markerColor == 0x74c69d && ink.markerWidth == 10 && ink.markerOpacity == 64);
     CHECK(ink.penColor == 0x9259bb && ink.penWidth == 5 && ink.penOpacity == 191 && ink.toolShape == 2);
@@ -734,7 +737,7 @@ static void TestAnnotations(EngineBase* engine) {
 
 static void TestTabSwitch() {
     using Track = Mo::SegmentMotion;
-    Track slide, ink, feedback;
+    Track slide, ink;
     CHECK(slide.advance(1, 0, Track::Indicator) && slide.value == 0);
     CHECK(slide.advance(1, 64, Track::Indicator) && fabsf(slide.value - .7277f) < .001f);
     CHECK(slide.advance(1, 208, Track::Indicator) && slide.value > 1.04f && slide.value < 1.042f);
@@ -745,10 +748,10 @@ static void TestTabSwitch() {
     CHECK(slide.advance(0, 608, Track::Indicator) && slide.value == before);
     CHECK(slide.advance(0, 816, Track::Indicator) && slide.value < 0 && slide.value > -.042f);
     CHECK(!slide.advance(3, 830, Track::Indicator, true) && slide.value == 3);
-    CHECK(ink.advance(1, 0, Track::Ink) && feedback.advance(1, 0, Track::Feedback));
+    CHECK(ink.advance(1, 0, Track::Ink) && ink.value == 0);
+    CHECK(ink.advance(1, 90, Track::Ink) && ink.value > 0 && ink.value < 1);
     CHECK(!ink.advance(1, 180, Track::Ink) && ink.value == 1);
-    CHECK(feedback.advance(1, 180, Track::Feedback) && feedback.value > 1);
-    CHECK(!feedback.advance(1, 240, Track::Feedback) && feedback.value == 1);
+    CHECK(!ink.advance(0, 181, Track::Ink, true) && ink.value == 0);
 }
 
 static void TestTabCloseTargets() {

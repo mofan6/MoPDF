@@ -3,6 +3,7 @@
 #include <dwmapi.h>
 #include <vector>
 #include "MoMotion.h"
+#include "MoAnnotations.h"
 #include "MoLabels.inl"
 #include "MoDraw.inl"
 #include "MoLandscape.inl"
@@ -57,6 +58,20 @@ static void leave(HWND h){TRACKMOUSEEVENT e{sizeof(e),TME_LEAVE,h,0};TrackMouseE
 // and in the resting surface. All quantities below are physical pixels.
 static float glassStroke(float dpi){return std::clamp(.72f*dpi,1.f,1.75f);}
 static unsigned glassLine(){return blend(colors().panel,colors().fg,dark()?48:39);}
+static DWORD mixSample(DWORD a,DWORD b,int t){
+    DWORD rb=((a&0xff00ff)*(8-t)+(b&0xff00ff)*t+0x40004)>>3;
+    DWORD g=((a&0xff00)*(8-t)+(b&0xff00)*t+0x400)>>3;
+    return 0xff000000|(rb&0xff00ff)|(g&0xff00);
+}
+// Sample the same two linear passes as Surface::expand, but only at the
+// translucent corners. A hardware-composited backdrop stays at quarter scale.
+static DWORD quarterPixel(const DWORD* src,int w,int h,int x,int y){
+    int ix=(x+2)/4,iy=(y+2)/4;
+    int ty=2*((y+2)%4)+1;
+    auto top=src+std::max(iy-1,0)*w,bottom=src+std::min(iy,h-1)*w;
+    auto column=[&](int i){return mixSample(top[i],bottom[i],ty);};
+    return mixSample(column(std::max(ix-1,0)),column(std::min(ix,w-1)),2*((x+2)%4)+1);
+}
 struct GlassMask {
     struct Sample {int x,y;BYTE alpha,line;};
     std::vector<Sample> corners;
@@ -102,7 +117,7 @@ struct GlassMask {
             fn(p.x,h-1-p.y,p);fn(w-1-p.x,h-1-p.y,p);
         }
     }
-    void paint(DWORD* bits,int pitch,const DWORD* backdrop,int bw,int bh,int ox,int oy)const{
+    void paint(DWORD* bits,int pitch,const DWORD* backdrop,int bw,int bh,int ox,int oy,bool quarter=false)const{
         DWORD line=glassLine();
         auto rim=[&](int x,int y,int a){
             auto& c=bits[y*pitch+x];c=0xff000000|blend(c,line,a);
@@ -112,11 +127,14 @@ struct GlassMask {
             for(int x=n;x<w-n;x++){rim(x,k,amount);rim(x,h-1-k,amount);}
             for(int y=n;y<h-n;y++){rim(k,y,amount);rim(w-1-k,y,amount);}
         }
+        int scale=quarter?4:1;
         eachCorner([&](int x,int y,const Sample& p){
             rim(x,y,p.line);
-            if(backdrop&&p.alpha<255&&(unsigned)(x+ox)<(unsigned)bw&&(unsigned)(y+oy)<(unsigned)bh){
+            int u=x+ox,v=y+oy;
+            if(backdrop&&p.alpha<255&&(unsigned)u<(unsigned)(bw*scale)&&(unsigned)v<(unsigned)(bh*scale)){
                 auto& c=bits[y*pitch+x];
-                c=0xff000000|blend(backdrop[(y+oy)*bw+x+ox],c,p.alpha);
+                DWORD bg=quarter?quarterPixel(backdrop,bw,bh,u,v):backdrop[v*bw+u];
+                c=0xff000000|blend(bg,c,p.alpha);
             }
         });
     }
@@ -209,7 +227,7 @@ bool SegmentMotion::advance(float next, double now, Track track, bool snap) {
         target = next;
         start = now;
     }
-    const int duration = track == Indicator ? 320 : track == Ink ? 180 : 240;
+    const int duration = track == Indicator ? 320 : 180;
     if (start < 0 || from == target || now - start >= duration) {
         value = target;
         start = -1;
@@ -273,6 +291,10 @@ BookmarkBar::Span BookmarkBar::at(double now)const{
     return {from.top+(target-from.top)*(target>from.bottom?trail:lead),
             from.bottom+(target-from.bottom)*(target<from.top?trail:lead)};
 }
+static bool annotationEditor(HWND h){
+    wchar_t cls[64]{};
+    return GetClassNameW(h,cls,dimof(cls))&&!lstrcmpW(cls,annotationClass);
+}
 struct Surface {
     HDC dc=nullptr;HBITMAP bmp=nullptr;HGDIOBJ prev=nullptr;DWORD* bits=nullptr;int w=0,h=0;
     gp::Bitmap* baked=nullptr;
@@ -300,9 +322,9 @@ struct Surface {
         if(!owner||IsIconic(owner)||!IsWindowVisible(owner))return false;
         auto r=WindowRect(owner);
         if(!init(r.dx,r.dy))return false;
-        // A live print preview already owns a complete client bitmap. Request
-        // that frame and the native child controls without a DWM round trip.
-        if(GetPropW(owner,L"Mo.PrintPreview"))
+        // These borderless windows can supply their entire client area,
+        // including the native child controls, without a DWM round trip.
+        if(GetPropW(owner,L"Mo.PrintPreview")||annotationEditor(owner))
             SendMessageW(owner,WM_PRINT,(WPARAM)dc,PRF_CLIENT|PRF_CHILDREN);
         else if(!PrintWindow(owner,dc,2)){reset();return false;}
         GdiFlush();return true;
@@ -328,7 +350,7 @@ struct Surface {
     }
     // One soft frame per source. Duplicate the edge pixels rather than blending
     // the invisible resize margins into the image. Each pixel stays in sRGB.
-    bool defocusQuarter(Surface& src,float sigma,RECT area){
+    bool sampleQuarter(Surface& src,RECT area){
         if(!src.bits||!init((src.w+3)/4,(src.h+3)/4))return false;
         GdiFlush();
         int x0=std::clamp((int)area.left,0,src.w-1),x1=std::clamp((int)area.right-1,x0,src.w-1);
@@ -341,7 +363,12 @@ struct Surface {
                 bits[y*w+x]=mean(mean(a[u],a[v]),mean(b[u],b[v]));
             }
         }
-        gaussian(std::max(1,px(.25f*sigma-.4f)));
+        return true;
+    }
+    void blurQuarter(float sigma){gaussian(std::max(1,px(.25f*sigma-.4f)));}
+    bool defocusQuarter(Surface& src,float sigma,RECT area){
+        if(!sampleQuarter(src,area))return false;
+        blurQuarter(sigma);
         return true;
     }
     bool defocus(Surface& src,float sigma,RECT area){
@@ -353,24 +380,19 @@ struct Surface {
     // Four output pixels per sample, separable bilinear interpolation with
     // replicated boundaries. This runs once before composition, never per frame.
     void expand(DWORD* dest,int width,int height,int stride){
-        auto lerp=[](DWORD a,DWORD b,int t){
-            DWORD rb=((a&0xff00ff)*(8-t)+(b&0xff00ff)*t+0x40004)>>3;
-            DWORD g=((a&0xff00)*(8-t)+(b&0xff00)*t+0x400)>>3;
-            return 0xff000000|(rb&0xff00ff)|(g&0xff00);
-        };
         std::vector<DWORD> row(w);
         for(int y=0;y<height;y++){
             int iy=(y+2)/4;
             auto prev=bits+std::max(iy-1,0)*w,next=bits+std::min(iy,h-1)*w;
-            for(int x=0;x<w;x++)row[x]=lerp(prev[x],next[x],2*((y+2)%4)+1);
+            for(int x=0;x<w;x++)row[x]=mixSample(prev[x],next[x],2*((y+2)%4)+1);
             auto out=dest+y*stride;
             out[0]=row[0];if(width>1)out[1]=row[0];
             for(int x=2,i=0;x<width;x+=4,i++){
                 auto a=row[i],b=row[std::min(i+1,w-1)];
-                out[x]=lerp(a,b,1);
-                if(x+1<width)out[x+1]=lerp(a,b,3);
-                if(x+2<width)out[x+2]=lerp(a,b,5);
-                if(x+3<width)out[x+3]=lerp(a,b,7);
+                out[x]=mixSample(a,b,1);
+                if(x+1<width)out[x+1]=mixSample(a,b,3);
+                if(x+2<width)out[x+2]=mixSample(a,b,5);
+                if(x+3<width)out[x+3]=mixSample(a,b,7);
             }
         }
     }
@@ -417,7 +439,7 @@ struct Surface {
             bits[i]=blend(glass,wash,density);
         }
     }
-    void glass(G& g,float W,float H,float radius=16,const Surface* bg=nullptr,int ox=0,int oy=0){
+    void glass(G& g,float W,float H,float radius=16,const Surface* bg=nullptr,int ox=0,int oy=0,bool quarter=false){
         gp::Matrix t;float m[6];g.GetTransform(&t);t.GetElements(m);
         int w0=px(W*m[0]),h0=px(H*m[3]);
         auto background=bg?bg->bits:nullptr;
@@ -436,7 +458,7 @@ struct Surface {
             else for(int y=0;y<h0;y++)std::fill_n(pixels+y*pitch,w0,0xff000000|colors().tile);
             if(radius>1){
                 mask.fit(w0,h0,radius*m[0],glassStroke(m[0]));
-                mask.paint(pixels,pitch,background,bg?bg->w:0,bg?bg->h:0,ox,oy);
+                mask.paint(pixels,pitch,background,bg?bg->w:0,bg?bg->h:0,ox,oy,quarter);
             }
             baked->UnlockBits(&lock);
         }

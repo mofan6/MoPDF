@@ -383,9 +383,6 @@ void TabsCtrl::Paint(HDC hdc, const RECT& rc) {
                        ? hit.tabIdx : -1;
     for (int i = 0; i < n; ++i) {
         auto& tint = tabs[i]->closeTint;
-        float feedback = i == pressTab ? -1.f : (i == hit.tabIdx && !hit.overClose ? 1.f : 0.f);
-        running |= tabs[i]->feedback.advance(dragging ? 0.f : feedback, now, Mo::SegmentMotion::Feedback,
-                                             !animate || dragging);
         // Show feedback in the very first paint, even if the next animation
         // pulse is a whole refresh interval away.
         if (i == hotClose && tint.to == 0 && tint.val() < .45f) tint.move(.45f, true);
@@ -489,13 +486,9 @@ void TabsCtrl::Paint(HDC hdc, const RECT& rc) {
         }
         Color ink = color(Mo::blend(scheme.fg, scheme.accent, (int)roundf(ti->activeTint.value*255)));
         br.SetColor(ink);
+        // Keep the title and glyph anchored while the pill and tint animate.
         auto text = ToGdipRectF(ti->r);
         text.X += dx + (rtl ? DpiScale(hwnd, 18) + r.dx : DpiScale(hwnd, 14));
-        // Apply the 1 DIP lift and the .965 press to the label spacing.
-        // Keep the font, icon and close target at native pixel resolution.
-        float response = ti->feedback.value;
-        text.Y -= roundf(std::max(0.f, response) * dpi);
-        text.X += roundf(std::max(0.f, -response) * ti->r.dx * .0175f) * (rtl ? -1 : 1);
         text.Width -= DpiScale(hwnd, 32) + r.dx;
         if (text.Width <= 0) return;
         if (iconSpace > 0) {

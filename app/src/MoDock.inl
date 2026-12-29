@@ -4,18 +4,43 @@ constexpr UINT_PTR pulse=0x5072;
 constexpr int pageCell=-1,totalCell=-2,findCell=-3,foldCell=-4,gripCell=-5,blankCell=-6;
 static bool dragSurface(int cmd){return cmd==gripCell||cmd==blankCell;}
 constexpr UINT dockEditFocus=WM_APP+0x64b;
-enum PenCell {undoCell=-20,markerCell=-19,markerOptions=-18,penCell=-17,penOptions=-16,
+enum PenCell {firstMarkCell=-24,undoCell=-20,markerCell=-19,markerOptions=-18,penCell=-17,penOptions=-16,
                eraserCell=-15,writeCell=-14,redoCell=-13,shapeCell=-12,libraryCell=-11,handCell=-10,toolsCell=-9};
-static bool penCellId(int id){return id>=undoCell&&id<=toolsCell;}
+static bool penCellId(int id){return id>=firstMarkCell&&id<=toolsCell;}
+static bool directMark(int id){return id>=firstMarkCell&&id<undoCell;}
 static bool canMark(MainWindow* win){
     auto dm=win->AsFixed();
     return dm&&win->CurrentTab()&&!win->presentation&&!win->isFullScreen&&CanAccessDisk()&&
            EngineSupportsAnnotations(dm->GetEngine());
 }
 static void choosePen(MainWindow*,int,POINT);
+static const wchar_t* textMarkLabel(int);
 static void drawTool(G&,WindowTab::PaperTools&,int,float,float,float,C,float);
-constexpr int penMenu=6;
+constexpr int penMenu=6,dockMenu=10;
 static bool drawPenOption(G&,int,float,float,bool,C);
+// Stable IDs double as bit positions in ToolbarOverrides. Store only deviations
+// from the defaults so older profiles pick up new controls automatically.
+enum DockOption {
+    dockOpen=1,dockSave=2,dockPrint=3,dockOutline=4,dockFit=5,dockRotate=6,
+    dockCapture=7,dockSettings=8,dockTheme=9,dockFullscreen=10,dockPensFirst=11,dockReset=12
+};
+static bool dockChecked(int id){
+    if(id<dockOpen||id>=dockReset)return false;
+    bool initial=id!=dockPensFirst;
+    return initial!=bool(gGlobalPrefs->toolbarOverrides&(1<<(id-1)));
+}
+static void applyDockOption(int id){
+    if(id<dockOpen||id>dockReset)return;
+    int& overrides=gGlobalPrefs->toolbarOverrides;
+    overrides=id==dockReset?0:overrides^(1<<(id-1));
+    for(auto frame:gWindows)layoutDock(frame);
+    ScheduleSaveSettings();
+}
+static int dockOptionIcon(int id){
+    static constexpr int icons[]={0,0xe8b7,0xe74e,0xe749,0xe8fd,0xe9a6,0xe7ad,0xe722,0xe713,0xe708,0xe740,0xe70f,0xe72c};
+    static_assert(dimofi(icons)==dockReset+1);
+    return id>=dockOpen&&id<=dockReset?icons[id]:0;
+}
 struct Cell{int cmd,icon;float x,w;const wchar_t* tip;int band;};
 struct DockBand {
     HoverTrack left;
@@ -266,7 +291,7 @@ struct Dock {
         if(!folding)rim.sync(win,fold.to);
         InvalidateRect(win->hwndToolbar,nullptr,FALSE);
     }
-    static constexpr int capacity=36;
+    static constexpr int capacity=40;
     Cell cells[capacity]{};int n=0,hot=0,down=0;
     Spring progress;
     HoverItems<capacity> hover,pressed;
@@ -296,7 +321,7 @@ struct Dock {
         int old=index(hot),next=index(cmd);
         hover.change(old,next);
         if(old>=0)bands[cells[old].band].left.hide();
-        if(next>=0&&cmd!=pageCell&&cmd!=findCell&&cmd!=CmdOpenFile)bands[cells[next].band].show(cells[next]);
+        if(next>=0&&cmd!=pageCell&&cmd!=findCell)bands[cells[next].band].show(cells[next]);
         hot=cmd;
         updateCells(old,next);
     }
@@ -360,6 +385,7 @@ struct Dock {
         float s=scale(h);auto r=WindowRect(h),frame=WindowRect(win->hwndFrame);
         // Cell tips are literals or retained by the translation cache.
         auto title=hot==foldCell&&fold.to?ui("Expand toolbar","展开工具栏","Expand toolbar"):c->tip;
+        if(hot==markerCell&&win->CurrentTab())title=textMarkLabel(win->CurrentTab()->tools.textMark);
         int width=px(24*s)+HwndMeasureText(h,ToUtf8Temp(title),font).dx,height=px(32*s);
         int x=std::max(frame.x+12,std::min(r.x+px((c->x+c->w*.5f)*s)-width/2,frame.x+frame.dx-width-12)),y=r.y+r.dy+4;
         if(floating){
@@ -376,6 +402,7 @@ struct Dock {
     Cell* get(int cmd){for(int i=0;i<n;i++)if(cells[i].cmd==cmd)return cells+i;return nullptr;}
     bool enabled(int cmd){
         if(cmd==CmdCaptureRegion)return canCaptureRegion(win);
+        if(directMark(cmd))return cmd==firstMarkCell||HasPermission(Perm::CopySelection);
         if(cmd==undoCell)return canMark(win)&&CanUndoAnnotation(win->AsFixed()->GetEngine());
         if(cmd==redoCell)return canMark(win)&&CanRedoAnnotation(win->AsFixed()->GetEngine());
         if(cmd==CmdSaveAnnotations)return GetWindowTextLengthW(win->hwndTbWarningMsg)>0;
@@ -403,16 +430,16 @@ struct Dock {
         int dpi=DpiGet(hwnd);
         float s=dpi/96.f;Rect r=ClientRect(hwnd);float full=r.dx/s;
         if(full<20)return;
-        // Reserve permanent space for region capture and the floating grip
-        // before letting less common actions flow into their overflow menu.
-        float W=full-34-(floating?30:0);
+        // Reserve the end controls before fitting optional commands.
+        bool capture=dockChecked(dockCapture);
+        float W=full-(capture?34:0)-(floating?30:0);
         bool changed=fontDpi!=dpi;
         updateFont(hwnd,dpi);
         int prevCount=n;n=groups=0;
         bool dirty=GetWindowTextLengthW(win->hwndTbWarningMsg)>0,tools=canMark(win);
-        bool wide=W>925,slim=tools&&W<850;
+        bool slim=tools&&W<850;
         float x=floating?5.f:W>680?(slim?10.f:14.f):6.f;
-        float gap=W>760&&!slim?10.f:5.f;
+        float gap=W>760&&!slim?8.f:5.f;
         auto add=[&](int id,int ico,const wchar_t* title,float w=34.f){
             // A single moving highlight for adjacent actions. Never travel
             // through the page editor, search field or another button group.
@@ -428,9 +455,6 @@ struct Dock {
             add(gripCell,0,ui("Move toolbar","拖动工具栏 · 双击恢复底部居中","Drag toolbar · Double-click to reset"),26);
             x+=3;
         }
-        if(W>(floating?488:530)){
-            add(CmdOpenFile,0xe8b7,ui("Open","打开文件   Ctrl + O","Open   Ctrl + O"),wide?78.f:38.f);x+=slim?6.f:8.f;
-        }
         int count=win->ctrl?win->ctrl->PageCount():0;
         float step=slim?25.f:30.f;
         auto dm=win->AsFixed();
@@ -444,68 +468,105 @@ struct Dock {
         for(int value=count;value>=10;value/=10)++digits;
         float pageWidth=std::max(slim?33.f:38.f,10.f+9.f*digits);
         float totalWidth=std::max(slim?34.f:37.f,15.f+9.f*digits);
-        bool fullscreen=W>500;
-        float right=W-12-(W>250?36:0)-(fullscreen?36:0);
-        // The floating toolbar shares the viewport with the bookmarks pane.
-        // Always leave room for the compact annotation menu before fitting
-        // optional groups, including at intermediate resize widths.
+        bool fullscreen=W>500&&dockChecked(dockFullscreen),theme=W>250&&dockChecked(dockTheme);
+        float right=W-12-(theme?36:0)-(fullscreen?36:0);
         constexpr float toolMenuWidth=40;
-        auto available=[&](){return right-x-(tools?toolMenuWidth+12:0);};
+        float toolFloor=tools?toolMenuWidth+12:0;
         float nav=6+2*step+pageWidth+totalWidth+gap;
-        if(W>316&&right-x>=nav+111){
+        float fileStart=x;
+        if(W>(floating?465:490)){
+            if(dockChecked(dockOpen))add(CmdOpenFile,0xe8b7,ui("Open","打开文件   Ctrl + O","Open   Ctrl + O"));
+            if((dirty||tools)&&dockChecked(dockSave))
+                add(CmdSaveAnnotations,0xe74e,ui("Save annotations","保存标注   Ctrl + Shift + S","Save annotations   Ctrl + Shift + S"));
+            if(dockChecked(dockPrint)&&right-x>=toolFloor+nav+108)
+                add(CmdPrint,0xe749,ui("Print","打印   Ctrl + P","Print   Ctrl + P"));
+        }
+        if(dockChecked(dockOutline)&&W>316&&right-x>=toolFloor+nav+108)
             add(CmdToggleBookmarks,0xe8fd,ui("Bookmarks","文档目录   F12","Outline   F12"));
-            if(W>1070)add(CmdPrint,0xe749,ui("Print","打印   Ctrl + P","Print   Ctrl + P"));
-            x+=slim?6.f:8.f;
-        }
-        if(available()>=nav-totalWidth+69){
-            bool total=available()>=nav+69;
-            begin();arrow(true);
-            add(pageCell,0,L"",pageWidth);
-            if(total)add(totalCell,0,ui("Go to page","跳转到页   Ctrl + G","Go to page   Ctrl + G"),totalWidth);
-            arrow(false);finish();
-        }else if(available()>=pageWidth+6+gap+69){
-            begin();add(pageCell,0,L"",pageWidth);finish();
-        }
-        if(W>(count>999?436:415)&&available()>=(slim?134:147)+gap){
-            begin();add(CmdZoomOut,0xe738,ui("Zoom Out","缩小   Ctrl + −","Zoom out   Ctrl + −"));
-            add(CmdZoomCustom,0,ui("Zoom","缩放与适配","Zoom & fit"),slim?60.f:73.f);
-            add(CmdZoomIn,0xe710,ui("Zoom In","放大   Ctrl + +","Zoom in   Ctrl + +"));finish();
-        }else if(available()>=69)add(CmdZoomCustom,0,ui("Zoom","缩放","Zoom"),69);
-        if(W>(tools?866:677)&&!win->AsChm()&&available()>=74+gap){
-            begin();
-            add(CmdZoomFitWidthAndContinuous,0xe9a6,ui("Fit Width","适合宽度，连续阅读","Fit width"));
-            add(CmdZoomFitPageAndSinglePage,0xe9a7,ui("Fit Page","整页阅读","Fit page"));
-            if(W>(tools?944:785)){
-                if(W>1010)add(CmdRotateLeft,0xe7ad,ui("Rotate Left","向左旋转","Rotate left"));
-                add(CmdRotateRight,0xe7ad,ui("Rotate Right","向右旋转","Rotate right"));
-            }
-            finish();
-        }
-        if((dirty||tools)&&W>535&&available()>=40){add(CmdSaveAnnotations,0xe74e,ui("Save...","保存标注   Ctrl + Shift + S","Save annotations   Ctrl + Shift + S"),W<850?30.f:34.f);x+=6;}
-        bool gear=available()>=(floating?36:43);
-        if(gear)right-=36;
+        if(x!=fileStart)x+=gap;
+        // Measure once, then emit the same reading group on either side of
+        // the pens. Changing order must never make controls disappear.
+        float budget=right-x-toolFloor;
+        bool total=budget>=nav+69;
+        bool pageArrows=budget>=nav-totalWidth+69;
+        bool page=budget>=pageWidth+6+gap+69;
+        if(!total)nav-=totalWidth;
+        if(!pageArrows)nav-=2*step;
+        if(!page)nav=0;
+        budget-=nav;
+        float zoomWidth=slim?60.f:73.f;
+        bool zoomButtons=W>(count>999?436:415)&&budget>=74+zoomWidth+gap;
+        float zoom=zoomButtons?74+zoomWidth+gap:budget>=69?69.f:0.f;
+        budget-=zoom;
+        bool gear=dockChecked(dockSettings)&&budget>=(floating?36:43);
+        if(gear){right-=36;budget-=36;}
         bool search=NeedsFindUI(win);
-        if(tools&&right-x>=toolMenuWidth+12){
-            // Budget full-size targets first. Both pen chevrons together take
-            // one slot. Overflow keeps the same commands, shortcuts and state.
-            float findBudget=floating&&W>1030&&right-x>=340?126.f:47.f;
-            float room=right-x-(search?findBudget:0)-6-gap;
-            int slots=std::clamp((int)(room/31.f),0,11);
+        // Keep text markup, insert text and shapes within one click before
+        // spending extra space on page fitting and rotation shortcuts.
+        float extra=budget+toolFloor-(tools?8*31+6+gap:0)-(search?47:0);
+        bool fit=dockChecked(dockFit)&&!win->AsChm()&&extra>=74+gap;
+        float view=fit?74+gap:0;
+        int turns=0;
+        if(dockChecked(dockRotate)&&!win->AsChm()){
+            float left=extra-(fit?view:6+gap);
+            turns=left>=68?2:left>=34?1:0;
+            if(turns)view=(fit?view:6+gap)+34*turns;
+        }
+        auto reading=[&](){
+            if(page){
+                begin();
+                if(pageArrows)arrow(true);
+                add(pageCell,0,L"",pageWidth);
+                if(total)add(totalCell,0,ui("Go to page","跳转到页   Ctrl + G","Go to page   Ctrl + G"),totalWidth);
+                if(pageArrows)arrow(false);
+                finish();
+            }
+            if(zoomButtons){
+                begin();add(CmdZoomOut,0xe738,ui("Zoom Out","缩小   Ctrl + −","Zoom out   Ctrl + −"));
+                add(CmdZoomCustom,0,ui("Zoom","缩放与适配","Zoom & fit"),zoomWidth);
+                add(CmdZoomIn,0xe710,ui("Zoom In","放大   Ctrl + +","Zoom in   Ctrl + +"));finish();
+            }else if(zoom)add(CmdZoomCustom,0,ui("Zoom","缩放","Zoom"),zoom);
+            if(view){
+                begin();
+                if(fit){
+                    add(CmdZoomFitWidthAndContinuous,0xe9a6,ui("Fit Width","适合宽度，连续阅读","Fit width"));
+                    add(CmdZoomFitPageAndSinglePage,0xe9a7,ui("Fit Page","整页阅读","Fit page"));
+                }
+                if(turns==2)add(CmdRotateLeft,0xe7ad,ui("Rotate Left","向左旋转","Rotate left"));
+                if(turns)add(CmdRotateRight,0xe7ad,ui("Rotate Right","向右旋转","Rotate right"));
+                finish();
+            }
+        };
+        float toolSpace=right-x-nav-zoom-view;
+        bool pensFirst=tools&&dockChecked(dockPensFirst);
+        if(!pensFirst)reading();
+        if(tools&&toolSpace>=toolFloor){
+            float findBudget=toolSpace>=10*31+6+gap+126?126.f:47.f;
+            float room=toolSpace-(search?findBudget:0)-6-gap;
+            // The single selector becomes four direct buttons when the search
+            // field and every other annotation command already have room.
+            constexpr int extraMarks=undoCell-firstMarkCell-1;
+            bool expandMarks=room>=(10+extraMarks)*31;
+            int slots=std::clamp((int)(room/31.f),0,10);
             auto handTip=ui("Hand tool","手形工具 · 拖动页面，双击笔迹或图形进行调整","Hand tool · Pan or double-click a drawing to edit");
             if(slots>=2){
-                float width=std::min(35.f,room/slots);
+                float units=slots==4?3.5f:float(slots+(expandMarks?extraMarks:0));
+                float width=std::min(35.f,room/units);
                 begin();
-                if(slots>=6)add(undoCell,0xe7a7,ui("Undo","撤销标注   Ctrl + Z","Undo annotation   Ctrl + Z"),width);
+                if(slots>=9)add(undoCell,0xe7a7,ui("Undo","撤销标注   Ctrl + Z","Undo annotation   Ctrl + Z"),width);
                 if(slots>=10)add(redoCell,0xe7a6,ui("Redo","重做标注   Ctrl + Shift + Z","Redo annotation   Ctrl + Shift + Z"),width);
                 add(handCell,0,handTip,width);
-                if(slots>=4)add(markerCell,0xe7e6,ui("&Highlight","荧光笔","Highlighter"),width);
-                if(slots>=5)add(markerOptions,0xe70d,ui("Highlight color","荧光笔样式","Highlighter options"),width*.5f);
-                if(slots>=3)add(penCell,0xe70f,ui("Draw","绘制","Draw"),slots==11?2*width:width);
+                if(expandMarks){
+                    for(int mark=firstMarkCell;mark<undoCell;mark++)
+                        add(mark,0,textMarkLabel(mark-firstMarkCell),width);
+                }else if(slots>=3)add(markerCell,0xe7e6,ui("&Highlight","荧光笔","Highlighter"),width);
+                if(slots>=4)add(markerOptions,0xe70d,ui("Text markup","文字标记与样式","Text markup & style"),width*.5f);
+                if(slots>=5)add(penCell,0xe70f,ui("Draw","绘制","Draw"),width);
                 if(slots>=5)add(penOptions,0xe70d,ui("Pen color","画笔样式","Pen options"),width*.5f);
-                if(slots>=7)add(eraserCell,0xe75c,ui("Eraser","橡皮擦 · 笔迹、高亮、图形和便笺","Erase ink, highlights, shapes and notes"),width);
-                if(slots>=8)add(writeCell,0xe8d2,ui("&Free Text","添加文字","Add text"),width);
-                if(slots>=10)add(shapeCell,0xe7a8,ui("Shapes","图形与便笺","Shapes and notes"),width);
-                if(slots>=9)add(libraryCell,0xe8fd,ui("Annotations","管理标注","Manage annotations"),width);
+                if(slots>=6)add(eraserCell,0xe75c,ui("Eraser","橡皮擦 · 笔迹、文字标记、图形和便笺","Erase ink, markup, shapes and notes"),width);
+                if(slots>=7)add(writeCell,0xe8d2,ui("&Free Text","添加文字","Add text"),width);
+                if(slots>=8)add(shapeCell,0xe7a8,ui("Shapes","图形与便笺","Shapes and notes"),width);
+                if(slots>=10)add(libraryCell,0xe8fd,ui("Annotations","管理标注","Manage annotations"),width);
                 if(slots<10)add(toolsCell,0xe712,ui("Annotations","更多标注工具","More tools"),width);
                 finish();
             }else{
@@ -513,6 +574,7 @@ struct Dock {
                 x+=6;
             }
         }
+        if(pensFirst)reading();
         float space=right-x-12;
         if(search&&space>104){
             float size=std::min(294.f,space);x=right-size-8;begin();
@@ -523,9 +585,9 @@ struct Dock {
             finish();
         }else if(search&&space>31){x=right-40;add(CmdFindFirst,0xe721,L"Ctrl + F");}
         x=std::max(0.f,right);
-        add(CmdCaptureRegion,0xe722,ui("Capture region","区域截图   Ctrl + Shift + C","Capture region   Ctrl + Shift + C"));
+        if(capture)add(CmdCaptureRegion,0xe722,ui("Capture region","区域截图   Ctrl + Shift + C","Capture region   Ctrl + Shift + C"));
         if(gear)add(CmdCommandPalette,0xe713,ui("&Settings","设置   Ctrl + K","Settings   Ctrl + K"),36);
-        if(W>250)add(CmdSelectNextTheme,dark()?0xe706:0xe708,ui("Select next theme","切换明暗主题","Switch theme"),36);
+        if(theme)add(CmdSelectNextTheme,dark()?0xe706:0xe708,ui("Select next theme","切换明暗主题","Switch theme"),36);
         if(fullscreen)add(CmdToggleFullscreen,0xe740,ui("Toggle Fullscreen","全屏   F11","Fullscreen   F11"),36);
         if(floating)add(foldCell,0xe70d,ui("Collapse toolbar","收起工具栏","Collapse toolbar"),30);
         if(changed||prevCount!=n){
@@ -600,19 +662,16 @@ struct Dock {
              (cmd==CmdFindToggleMatchCase||cmd==CmdZoomFitWidthAndContinuous||cmd==CmdZoomFitPageAndSinglePage)&&
              SendMessageW(win->hwndToolbar,TB_ISBUTTONCHECKED,cmd,0);
             if(penCellId(cmd)&&win->CurrentTab()){
-                int current=win->CurrentTab()->tools.mode;
+                auto& tools=win->CurrentTab()->tools;
+                int current=tools.mode;
+                if(current==markerCell&&get(firstMarkCell))current=firstMarkCell+tools.textMark;
                 on=cmd==current||(cmd==toolsCell&&current!=0&&!get(current));
             }
             bool ok=enabled(cmd);
             float t=hover.tint(i),push=pressed.tint(i),inset=1.6f*push;
             int tone=px(t*8)*255/8;
             C col=!ok?low(105):on?violet():ink(blend(colors().fg,colors().accent,tone),224+tone*31/255);
-            if(cmd==CmdOpenFile){
-                box(g,c.x+inset,mid-18+inset,c.w-2*inset,36-2*inset,12,
-                    ink(ok?blend(colors().button,0xffffff,px(t*24)):colors().low));
-                col=ink(0xffffff);
-                if(c.w>60&&wcslen(ui("Open","打开","Open"))<=5){cx=c.x+21;text(g,ui("Open","打开","Open"),c.x+31,mid-16,c.w-36,32,13,col,true,true);}
-            }else if(cmd!=pageCell&&cmd!=findCell){
+            if(cmd!=pageCell&&cmd!=findCell){
                 if(on||push>0)box(g,c.x+1+inset,mid-15+inset,c.w-2-2*inset,30-2*inset,9,
                     on?ink(blend(colors().active,colors().accent,px(20*t+12*push))):violet(px(26*push)));
             }
@@ -645,7 +704,11 @@ struct Dock {
                 g.TranslateTransform(cx,mid+1.4f*t);g.RotateTransform(90.f+180.f*fold.val());
                 chevron(g,0,0,col,1.5f);g.Restore(old);continue;
             }
-            if(cmd==CmdSaveAnnotations&&ok){box(g,c.x,mid-16,c.w,32,9,ink(0xffa934,64));col=ink(0xf19426);}
+            if(cmd==CmdSaveAnnotations&&ok){
+                col=violet();
+                box(g,cx+5,mid-11,7,7,3.5f,panel());
+                box(g,cx+6,mid-10,5,5,2.5f,ink(dark()?0xffba62:0xe48021));
+            }
             if(penCellId(cmd)&&win->CurrentTab()){
                 drawTool(g,win->CurrentTab()->tools,cmd,cx,mid,c.w,col,t);
                 if(on)box(g,c.x+4,mid+13,c.w-8,2,1,violet());
@@ -657,12 +720,6 @@ struct Dock {
                 if(width){stroke(g,cx-5,mid,cx+5,mid,col);for(int j:{-1,1})for(int k:{-1,1})stroke(g,cx+5*j,mid,cx+3*j,mid+k*2,col);}
                 else {stroke(g,cx-3,mid-2,cx+3,mid-2,col);stroke(g,cx-3,mid+1,cx+1,mid+1,col);}
                 continue;
-            }
-            if(cmd==CmdOpenFile){
-                cx+=1.4f*t-inset;
-                gp::Pen pen(col,1.25f);pen.SetLineJoin(gp::LineJoinRound);
-                P folder[]={{cx-8,mid+6},{cx-8,mid-6},{cx-2,mid-6},{cx,mid-4},{cx+7,mid-4},{cx+7,mid+6},{cx-8,mid+6}};
-                g.DrawLines(&pen,folder,7);stroke(g,cx-8,mid-1,cx+7,mid-1,col,1.2f);continue;
             }
             if(cmd==CmdSelectNextTheme)c.icon=dark()?0xe706:0xe708;
             auto state=g.Save();
@@ -676,6 +733,38 @@ struct Dock {
     }
 };
 static Dock* dock(HWND h){return (Dock*)GetPropW(h,L"Mo.Dock");}
+static void customizeDock(Dock* d,POINT pt){
+    auto menu=CreatePopupMenu();
+    if(!menu)return;
+    d->cancelTip();
+    d->setHot(0);
+    auto h=d->win->hwndToolbar;
+    auto bar=WindowRect(h);
+    if(pt.x==-1&&pt.y==-1)pt.x=bar.x+DpiScale(h,8);
+    pt.y=bar.y+bar.dy-1;
+    auto add=[&](DockOption item,const wchar_t* title){
+        AppendMenuW(menu,MF_STRING|(dockChecked(item)?MF_CHECKED:0),item,title);
+    };
+    add(dockOpen,ui("Open","打开文件"));
+    add(dockSave,ui("Save annotations","保存标注"));
+    add(dockPrint,ui("Print","打印"));
+    add(dockOutline,ui("Bookmarks","文档目录"));
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    add(dockFit,ui("Page fitting","页面适配"));
+    add(dockRotate,ui("Rotate","旋转页面"));
+    add(dockCapture,ui("Capture region","区域截图"));
+    add(dockSettings,ui("&Settings","设置","Settings"));
+    add(dockTheme,ui("Switch theme","切换明暗主题"));
+    add(dockFullscreen,ui("Toggle Fullscreen","全屏","Fullscreen"));
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    add(dockPensFirst,ui("Annotation tools first","标注工具靠左"));
+    add(dockReset,ui("Restore defaults","恢复默认布局"));
+    int cmd=popup(d->win,menu,pt.x,pt.y,dockMenu,0,ui("Customize toolbar","自定义工具栏"));
+    DestroyMenu(menu);
+    // Only the native TrackPopupMenu fallback returns an item. The themed
+    // menu applies each check immediately and stays open for more changes.
+    if(cmd&&dock(h)==d)applyDockOption(cmd);
+}
 static POINT themeOrigin(MainWindow* win){
     HWND h=win->hwndToolbar;auto d=dock(h);Cell* c=d?d->get(CmdSelectNextTheme):nullptr;
     POINT pt={c?px((c->x+c->w/2)*scale(h)):0,ClientRect(h).dy/2};ClientToScreen(h,&pt);return pt;
@@ -710,6 +799,17 @@ static LRESULT CALLBACK dockProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWO
     auto d=(Dock*)data;
     switch(m){
         case WM_ERASEBKGND:return TRUE;
+        case WM_CONTEXTMENU:
+            if((HWND)w!=h)break;
+            if(!d->down)customizeDock(d,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
+            return 0;
+        case WM_RBUTTONDOWN:return 0;
+        case WM_RBUTTONUP:{
+            POINT at{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+            ClientToScreen(h,&at);
+            if(!d->down)customizeDock(d,at);
+            return 0;
+        }
         case dockEditFocus:
             // Ctrl+G/F borrows the full dock. Let focus settle between edit
             // fields before restoring the user's choice, without saving it.
@@ -786,7 +886,9 @@ static LRESULT CALLBACK dockProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,DWO
                 if(cmd==gripCell&&m==WM_LBUTTONDBLCLK){d->setHot(0);d->resetOrigin();return 0;}
                 d->pressCell(cmd);if(cmd)SetCapture(h);
                 if(d->canDrag(cmd))d->beginDrag(l);
-                if(cmd==CmdSelectNextTheme||cmd==CmdCommandPalette)prepareTheme(d->win->hwndFrame);
+                if(cmd==CmdSelectNextTheme||cmd==CmdCommandPalette||cmd==libraryCell)
+                    prepareTheme(d->win->hwndFrame);
+                if(cmd==libraryCell)press.prepareBlur();
             }
             if(m==WM_LBUTTONUP){
                 int prev=d->down;d->pressCell(0);if(GetCapture()==h)ReleaseCapture();

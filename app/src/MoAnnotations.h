@@ -8,6 +8,7 @@ constexpr WPARAM annotationSelectionChanged = 1;
 const wchar_t* annotationPreview(HWND editor, int index);
 unsigned annotationInk(HWND editor, int index);
 int annotationTotal(HWND editor);
+void dressAnnotationField(HWND editor, HWND field);
 enum AnnotationControl {
     annList = 6200, annRect, annPopup, annAuthor, annDate, annContentsLabel, annContents,
     // Property labels immediately precede their input.

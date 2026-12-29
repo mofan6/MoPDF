@@ -1,6 +1,5 @@
 // Annotation-specific layout and visuals. Native controls retain their model,
 // keyboard navigation, IME, accessibility and PDF editing callbacks.
-#include "MoAnnotations.h"
 namespace Mo {
 static int annotationGlyph(int command) {
     switch (command) {
@@ -273,7 +272,10 @@ struct AnnotationForm {
     }
     float listBottom=0;
     HWND field(int id) const {return GetDlgItem(h,id);}
-    bool visible(int id) const {return (GetWindowLongW(field(id),GWL_STYLE)&WS_VISIBLE)!=0;}
+    bool visible(int id) const {
+        auto c=field(id);
+        return c&&(GetWindowLongW(c,GWL_STYLE)&WS_VISIBLE)!=0;
+    }
     void show(int id,bool on) {
         if (visible(id)!=on) ShowWindow(field(id),on?SW_SHOWNOACTIVATE:SW_HIDE);
     }

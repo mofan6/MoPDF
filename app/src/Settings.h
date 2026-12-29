@@ -448,6 +448,8 @@ struct GlobalPrefs {
     float floatingToolbarY;
     // start with the floating toolbar collapsed
     bool floatingToolbarCollapsed;
+    // Toolbar overrides relative to the default layout, see DockOption
+    int toolbarOverrides;
     // join continuous single pages
     bool seamlessContinuous;
     // restore window size, position and maximized state
@@ -860,6 +862,7 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {offsetof(GlobalPrefs, floatingToolbarX), SettingType::Float, (intptr_t)"0.5"},
     {offsetof(GlobalPrefs, floatingToolbarY), SettingType::Float, (intptr_t)"1"},
     {offsetof(GlobalPrefs, floatingToolbarCollapsed), SettingType::Bool, false},
+    {offsetof(GlobalPrefs, toolbarOverrides), SettingType::Int, 0},
     {offsetof(GlobalPrefs, seamlessContinuous), SettingType::Bool, false},
     {offsetof(GlobalPrefs, rememberWindowPosition), SettingType::Bool, true},
     {offsetof(GlobalPrefs, usePdfium), SettingType::Bool, false},
@@ -925,11 +928,11 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment, (intptr_t)"Settings below are not recognized by the current version"},
 };
 static const StructInfo gGlobalPrefsInfo = {
-    sizeof(GlobalPrefs), 88, gGlobalPrefsFields,
+    sizeof(GlobalPrefs), dimofi(gGlobalPrefsFields), gGlobalPrefsFields,
     "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0ReloadMo"
     "difiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSession\0ReuseInstance\0ShowMenubar\0ShowTo"
-    "olbar\0FloatingToolbar\0FloatingToolbarX\0FloatingToolbarY\0FloatingToolbarCollapsed\0SeamlessContinuous\0"
+    "olbar\0FloatingToolbar\0FloatingToolbarX\0FloatingToolbarY\0FloatingToolbarCollapsed\0ToolbarOverrides\0SeamlessContinuous\0"
     "RememberWindowPosition\0UsePdfium\0"
     "ShowFavorites\0ShowToc\0ShowLinks\0ShowStartPage\0SidebarDx\0ScrollbarInSinglePage\0SmoothScroll\0FastScrol"
     "lOverScrollbar\0PreventSleepInFullscreen\0TabWidth\0Theme\0TocDy\0ToolbarSize\0TreeFontName\0TreeFontSize\0UIFontS"

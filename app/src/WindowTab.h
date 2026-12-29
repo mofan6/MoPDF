@@ -62,6 +62,7 @@ struct WindowTab {
         enum Shape { Arrow, Line, Rectangle, Ellipse, Note };
         Shape shape = Arrow;
         int mode = 0;
+        int textMark = 0; // per-document text markup tool, initially Highlight
         struct Brush {
             unsigned rgb;
             int width, opacity;

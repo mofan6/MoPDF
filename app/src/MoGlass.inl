@@ -518,9 +518,9 @@ static LRESULT CALLBACK dialogProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,D
             bool selection=m==layoutAnnotations&&w==annotationSelectionChanged&&form->total>0;
             bool wasEditing=form->editing;
             auto note=form->field(annContents);
-            Rect oldBounds=WindowRect(note);
+            Rect oldBounds=note?WindowRect(note):Rect{};
             form->layout();
-            if(!selection||wasEditing!=form->editing||oldBounds!=WindowRect(note))a->underlay.reset();
+            if(!selection||wasEditing!=form->editing||(note&&oldBounds!=WindowRect(note)))a->underlay.reset();
             RECT editor=form->selectionRect();
             RedrawWindow(h,selection?&editor:nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN);
             return 0;
@@ -588,6 +588,12 @@ static LRESULT CALLBACK dialogProc(HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR id,D
             return SendMessageW(h,WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(pt.x,pt.y));
         }
         if(m==WM_ERASEBKGND)return TRUE;
+        // The entrance snapshot and the child controls share the exact same
+        // backdrop. Avoid drawing the entire form again for WM_PRINTCLIENT.
+        if(a->annotations&&m==WM_PRINTCLIENT&&w&&!a->closingTint.running()&&a->prepareBackground(scale(h))){
+            BitBlt((HDC)w,0,0,a->underlay.w,a->underlay.h,a->underlay.dc,0,0,SRCCOPY);
+            return 0;
+        }
         if((!a->tool||a->about||a->annotations)&&(m==WM_PAINT||m==WM_PRINTCLIENT))return render(h,m,w,[&](G& g,float W,float H,float s){a->draw(g,W,H,s);});
         // LBN_SELCHANGE and CBN_SELCHANGE share the same numeric code.
         // The annotation list updates its own row and the editor separately.
@@ -644,6 +650,39 @@ void glassBackground(HWND h,HDC dc){
     G g(dc);prep(g,s);
     if(a)a->draw(g,rc.dx/s,rc.dy/s,s);
     else paintGlass(h,g,rc.dx/s,rc.dy/s);
+}
+static void styleInput(DialogSkin* a,HWND c,bool edit,bool combo){
+    if(edit&&(a->palette||a->custom||a->annotations))SetWindowSubclass(c,fieldProc,78,(DWORD_PTR)a->palette);
+    if(edit&&(GetWindowLongW(c,GWL_STYLE)&ES_MULTILINE))mountScroll(c,ScrollOwner::Edit);
+    if(combo){
+        COMBOBOXINFO info{sizeof(info)};
+        if(GetComboBoxInfo(c,&info))mountScroll(info.hwndList,ScrollOwner::Combo);
+    }
+}
+static void styleControl(DialogSkin* a,HWND c,bool button,bool combo,bool slider,bool group=false,bool toggle=false){
+    auto b=new SmallControl;b->skin=a;b->button=button;b->toggle=toggle;b->combo=combo;b->group=group;
+    b->slider=slider;
+    if(toggle)b->check.move(SendMessageW(c,BM_GETCHECK,0,0)==BST_CHECKED?1.f:0.f,true);
+    if(!SetWindowSubclass(c,controlProc,47,(DWORD_PTR)b))delete b;
+}
+// Both the initial editor and a field first needed after a selection change
+// take this path. Attach the slide handler last, above the normal control.
+void dressAnnotationField(HWND h,HWND c){
+    DWORD_PTR data=0;
+    if(!GetWindowSubclass(h,dialogProc,47,&data))return;
+    auto a=(DialogSkin*)data;
+    int id=GetDlgCtrlID(c);
+    bool edit=id==annContents||id==annSearch,combo=annotationCombo(id);
+    bool slider=id==annBorder||id==annSize||id==annOpacity;
+    if(edit||combo)SendMessageW(c,WM_SETFONT,(WPARAM)a->font,FALSE);
+    if(slider){
+        auto tip=(HWND)SendMessageW(c,TBM_GETTOOLTIPS,0,0);
+        if(tip)SendMessageW(tip,TTM_ACTIVATE,FALSE,0);
+    }
+    styleInput(a,c,edit,combo);
+    if(id==annList)mountScroll(c,ScrollOwner::List);
+    else if(!edit)styleControl(a,c,(id>=annSaveFile&&id<=annDone)||id==annUndo||id==annRedo,combo,slider);
+    if(id>=annRect&&id<=annDelete)SetWindowSubclass(c,AnnotationForm::editorProc,id,(DWORD_PTR)a->annotations.get());
 }
 void dress(HWND h,bool modal,HWND host,bool largeText){
     if(!h)return;
@@ -729,25 +768,13 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
     }
     SetWindowSubclass(h,dialogProc,47,(DWORD_PTR)a);
     for(HWND c=GetWindow(h,GW_CHILD);c;c=GetWindow(c,GW_HWNDNEXT)){
+        if(a->annotations){dressAnnotationField(h,c);continue;}
         wchar_t name[64]{};GetClassNameW(c,name,64);
         bool button=!lstrcmpiW(name,L"Button"),combo=!lstrcmpiW(name,L"ComboBox"),edit=!lstrcmpiW(name,L"Edit");
         int type=GetWindowLongW(c,GWL_STYLE)&BS_TYPEMASK;
         bool group=button&&type==BS_GROUPBOX,toggle=button&&(type==BS_AUTOCHECKBOX||type==BS_CHECKBOX);
-        bool slider=a->annotations&&!lstrcmpiW(name,TRACKBAR_CLASSW);
-        if(a->annotations){
-            if(edit||combo)SendMessageW(c,WM_SETFONT,(WPARAM)a->font,FALSE);
-            if(slider){
-                auto tip=(HWND)SendMessageW(c,TBM_GETTOOLTIPS,0,0);
-                if(tip)SendMessageW(tip,TTM_ACTIVATE,FALSE,0);
-            }
-        }
-        if(edit&&(a->palette||a->custom||a->annotations))SetWindowSubclass(c,fieldProc,78,(DWORD_PTR)a->palette);
-        if(edit&&(GetWindowLongW(c,GWL_STYLE)&ES_MULTILINE))mountScroll(c,ScrollOwner::Edit);
+        styleInput(a,c,edit,combo);
         if(!lstrcmpiW(name,L"ListBox")&&!(a->language&&a->custom))mountScroll(c,ScrollOwner::List);
-        if(combo){
-            COMBOBOXINFO info{sizeof(info)};
-            if(GetComboBoxInfo(c,&info))mountScroll(info.hwndList,ScrollOwner::Combo);
-        }
         if(modal&&!a->custom)SendMessageW(c,WM_SETFONT,(WPARAM)GetAppFont(),TRUE);
         if(a->custom&&!a->language){
             Rect r=MapRectToWindow(WindowRect(c),HWND_DESKTOP,h);
@@ -804,24 +831,16 @@ void dress(HWND h,bool modal,HWND host,bool largeText){
                 SendMessageW(c,CB_SETEDITSEL,0,MAKELPARAM(-1,0));
             if(group&&(GetWindowLongW(c,GWL_STYLE)&WS_VISIBLE)){ShowWindow(c,SW_HIDE);SetPropW(c,L"Mo.Group",(HANDLE)1);continue;}
         }
-        if(!a->custom&&!a->annotations&&!toggle&&(!button||type>BS_DEFPUSHBUTTON)&&
+        if(!a->custom&&!toggle&&(!button||type>BS_DEFPUSHBUTTON)&&
            !(combo&&GetPropW(h,L"Mo.PrintPreview"))&&!(a->palette&&!lstrcmpiW(name,L"Static")))continue;
-        if(!button&&!combo&&!slider&&lstrcmpiW(name,L"Static"))continue;
-        auto b=new SmallControl;b->skin=a;b->button=button;b->toggle=toggle;b->combo=combo;b->group=group;
-        b->slider=slider;
-        if(toggle)b->check.move(SendMessageW(c,BM_GETCHECK,0,0)==BST_CHECKED?1.f:0.f,true);
-        SetWindowSubclass(c,controlProc,47,(DWORD_PTR)b);
+        if(!button&&!combo&&lstrcmpiW(name,L"Static"))continue;
+        styleControl(a,c,button,combo,false,group,toggle);
     }
     if(a->language&&a->custom){
         a->languages=std::make_unique<Languages>();
         a->languages->init(h,a->font);
     }
-    if(a->annotations){
-        auto form=a->annotations.get();
-        form->layout();
-        for(int id=annRect;id<=annDelete;++id)
-            SetWindowSubclass(form->field(id),AnnotationForm::editorProc,id,(DWORD_PTR)form);
-    }
+    if(a->annotations)a->annotations->layout();
     mountGlass(h,owner,16,s,!a->custom&&!a->palette&&!a->tool,!a->tool||a->about);
     RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
 }

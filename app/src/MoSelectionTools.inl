@@ -3,7 +3,7 @@
 namespace Mo {
 using SelectionBar=PaperTools::SelectionBar;
 static constexpr float quickHeight=42;
-enum {quickClear=6,quickClose,quickCount};
+enum {quickComment=1+dimofi(textMarks),quickClear,quickClose,quickCount};
 // Keep the same hit targets on a narrow page by dropping just the Copy label.
 struct QuickLayout {
     float copy;
@@ -119,16 +119,8 @@ static void paintQuick(WindowTab* tab,HDC dc,int originX,int originY){
         if(i==0){
             symbol(g,0xe8c8,layout.copy>32?left+15:x,y,14,color);
             if(layout.copy>32)text(g,ui("&Copy","复制","Copy"),left+27,4,41,34,12.5f,color,true,true);
-        }else if(i==1)drawTool(g,tab->tools,markerCell,x,y,32,color,i==q.hot?1.f:0.f);
-        else if(i==2)symbol(g,0xe8dc,x,y,16,color);
-        else if(i==3){
-            text(g,L"A",x-10,7,20,24,14,color,true,true,true);
-            P wave[]={{x-7,30},{x-4,28},{x-1,30},{x+2,28},{x+5,30},{x+7,28}};
-            gp::Pen p(color,1.2f);g.DrawLines(&p,wave,6);
-        }else if(i==4){
-            text(g,L"S",x-10,9,20,24,14,color,true,true,true);
-            stroke(g,x-7,y,x+7,y,color,1.3f);
-        }else if(i==5)symbol(g,0xe90a,x,y,15,color);
+        }else if(i<quickComment)textMarkGlyph(g,i-1,x,y,color,i==q.hot?1.f:0.f);
+        else if(i==quickComment)symbol(g,0xe90a,x,y,15,color);
         else if(i==quickClear)symbol(g,0xe74d,x,y,15,color);
         else symbol(g,0xe711,x,y,11,color);
     }
@@ -250,13 +242,8 @@ static bool quickInput(WindowTab* tab,UINT msg,WPARAM wp,LPARAM lp){
         if(!canMark(win))return true;
         if(hot==0)CopySelectionToClipboard(win);
         else if(hot>0&&hot<quickClear){
-            AnnotationType types[]={AnnotationType::Unknown,AnnotationType::Highlight,AnnotationType::Underline,
-                AnnotationType::Squiggly,AnnotationType::StrikeOut,AnnotationType::Highlight};
-            AnnotCreateArgs args{types[hot]};
-            SetAnnotCreateArgs(args,nullptr);
-            if(hot==1||hot==5)args.col=penColor(penStyle(true));
-            auto a=MakeAnnotationsFromSelection(tab,&args);
-            if(a&&hot==5)ShowEditAnnotationsWindow(tab,a,EditAnnotFocus::Edit);
+            auto a=markSelection(tab,hot==quickComment?0:hot-1,penStyle(true));
+            if(a&&hot==quickComment)ShowEditAnnotationsWindow(tab,a,EditAnnotFocus::Edit);
         }
         return true;
     }

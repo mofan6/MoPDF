@@ -15,7 +15,8 @@ struct Depth {
     HWND h=nullptr,parent=nullptr,anchor=nullptr;
     Rect bounds;
     FrameMask clip;
-    Surface quarter,soft;
+    std::unique_ptr<Surface> quarter;
+    Surface soft;
     ComPtr<IDCompositionVisual> image;
     ThemeScene scene;
     float alpha=0,from=0;
@@ -45,7 +46,7 @@ struct Depth {
         D2D_MATRIX_3X2_F scale4{4.f,0.f,0.f,4.f,0.f,0.f};
         if(FAILED(device->CreateTargetForHwnd(h,TRUE,&scene.target))||
            FAILED(device->CreateVisual(&scene.oldFrame))||!clip.apply(scene.oldFrame.Get())||
-           FAILED(device->CreateVisual(&image))||!compositor.photo(image.Get(),quarter)||
+           FAILED(device->CreateVisual(&image))||!compositor.photo(image.Get(),*quarter)||
            FAILED(image->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR))||
            FAILED(image->SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD))||FAILED(image->SetTransform(scale4))||
            FAILED(scene.oldFrame->AddVisual(image.Get(),TRUE,nullptr))||
@@ -53,12 +54,11 @@ struct Depth {
         scene.attached=true;
         return true;
     }
-    // Only software rendering, native child controls and a theme change need
-    // a full-size CPU copy. Reuse the same Gaussian image for all three.
+    // Software rendering and theme changes can request a full-size CPU copy.
     Surface* backdrop(){
         if(!soft.dc){
-            if(!quarter.bits||!soft.init(bounds.dx,bounds.dy))return nullptr;
-            quarter.expand(soft.bits,soft.w,soft.h,soft.w);
+            if(!quarter||!quarter->bits||!soft.init(bounds.dx,bounds.dy))return nullptr;
+            quarter->expand(soft.bits,soft.w,soft.h,soft.w);
         }
         return &soft;
     }
@@ -69,12 +69,19 @@ struct Depth {
         Surface src;
         bool cached=staged&&press.valid(parent,r);
         if(!cached&&!src.snapshot(parent))return false;
-        bool ok=quarter.defocusQuarter(cached?press.frame:src,8*scale(parent),clip.rect);
+        float sigma=8*scale(parent);
+        bool ready=cached&&press.reduced&&press.sigma==sigma&&EqualRect(&clip.rect,&press.area);
+        if(ready){
+            press.finishBlur(false);
+            quarter=std::move(press.reduced);
+        }
+        if(!quarter)quarter=std::make_unique<Surface>();
+        bool ok=ready||quarter->defocusQuarter(cached?press.frame:src,sigma,clip.rect);
         if(cached)press.discard();
         if(!ok)return false;
         soft.reset();
         if(scene.attached){
-            if(!compositor.photo(image.Get(),quarter)||FAILED(compositor.comp->Commit()))return false;
+            if(!compositor.photo(image.Get(),*quarter)||FAILED(compositor.comp->Commit()))return false;
         }else if(h){
             if(!backdrop())return false;
             InvalidateRect(h,nullptr,FALSE);

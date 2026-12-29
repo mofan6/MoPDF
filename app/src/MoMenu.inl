@@ -145,7 +145,7 @@ struct Flyout {
     HWND field=nullptr;
     int fieldWidth=0,fieldHeight=0;
     int mode=0,ax=0,ay=0,x=0,y=0,answer=0,hot=-1,down=-1;bool done=false;
-    bool dropdown()const{return mode==3||mode==shelfSortMenu||mode==shelfGroupMenu||mode==shelfItemMenu;}
+    bool dropdown()const{return mode==3||mode==dockMenu||mode==shelfSortMenu||mode==shelfGroupMenu||mode==shelfItemMenu;}
     float s=1,offset=0,total=0,view=0,drag=-1;
     ScrollInk rail;
     ScrollSpan span()const{return ScrollSpan(view,view,total,offset);}
@@ -194,7 +194,9 @@ struct Flyout {
             MenuEntry e;e.cmd=(int)item.wID;e.sub=item.hSubMenu;e.divider=(item.fType&MFT_SEPARATOR)!=0;
             e.hasArrow=e.sub||(root&&e.cmd==CmdFileAssociations);
             e.checked=item.fState&MFS_CHECKED;e.disabled=(item.fState&MFS_DISABLED)||e.divider;
-            if(mode==shelfGroupMenu){
+            if(mode==dockMenu){
+                e.icon=dockOptionIcon(e.cmd);
+            }else if(mode==shelfGroupMenu){
                 e.icon=e.cmd==1?0xe70f:0xe74d;
             }else if(mode==5){
                 switch(e.cmd){
@@ -219,7 +221,8 @@ struct Flyout {
         MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromPoint({ax,ay},MONITOR_DEFAULTTONEAREST),&mi);
         RECT work=mi.rcWork;int margin=px(8*s);
         float preferredWidth=root?238.f:315.f;
-        if(mode==shelfSortMenu)preferredWidth=shelfSortWidth();
+        if(mode==dockMenu)preferredWidth=cn()?216.f:260.f;
+        else if(mode==shelfSortMenu)preferredWidth=shelfSortWidth();
         else if(mode==shelfGroupMenu)preferredWidth=shelfSortWidth()+18;
         else if(mode==2||mode==3||mode==5||mode==penMenu||mode==shelfItemMenu)preferredWidth=224;
         int width=std::min((int)(work.right-work.left)-margin*2,px(preferredWidth*s));
@@ -234,7 +237,7 @@ struct Flyout {
             height=std::max(height,px(115*s));
         }
         int preferredY=ay;
-        if((mode==2||mode==penMenu)&&gGlobalPrefs->floatingToolbar){
+        if((mode==2||mode==penMenu||mode==dockMenu)&&gGlobalPrefs->floatingToolbar){
             auto main=FindMainWindowByHwnd(owner);
             if(main&&IsWindowVisible(main->hwndReBar)){
                 auto bar=WindowRect(main->hwndReBar);
@@ -299,6 +302,13 @@ struct Flyout {
         if(k==-3){done=true;return;}
         if(k<0||k>=(int)entries.size()||entries[k].disabled)return;
         auto& e=entries[k];
+        if(mode==dockMenu){
+            applyDockOption(e.cmd);
+            for(auto& row:entries)row.checked=dockChecked(row.cmd);
+            rows.reset();
+            InvalidateRect(h,nullptr,FALSE);
+            return;
+        }
         if(e.sub){
             depart();stack.push_back({e.sub,e.name});show();
             if(keyboard&&!done)key(VK_DOWN);
@@ -336,7 +346,12 @@ struct Flyout {
             C c=e.disabled?low(137):on?violet():fg();
             bool swatch=field&&annotationColor(GetDlgCtrlID(field));
             bool option=mode==penMenu&&drawPenOption(g,e.cmd,W,mid,e.checked,c);
-            if(option){
+            if(mode==dockMenu){
+                C color=on||e.checked?violet():low();
+                if(e.cmd==dockCapture)captureGlyph(g,26,mid,color,6.5f);
+                else symbol(g,e.icon,26,mid,14,color);
+                if(e.checked)symbol(g,0xe73e,W-26,mid,13,violet());
+            }else if(option){
                 if(e.checked)symbol(g,0xe73e,W-26,mid,13,violet());
             }else if(swatch){
                 colorSwatch(g,field,e.cmd-1,26,mid);
@@ -348,7 +363,7 @@ struct Flyout {
             else if(mode==1&&e.cmd==CmdCaptureRegion)captureGlyph(g,26,mid,on?violet():e.disabled?low(125):low(),6.5f);
             else if(e.checked||e.icon)symbol(g,e.checked?0xe73e:e.icon,26,mid,14,e.checked||on?violet():e.disabled?low(125):low());
             else box(g,24,mid-2,4,4,2,on?violet():low(90));
-            float tail=swatch||option?43.f:20.f;
+            float tail=swatch||option||mode==dockMenu?43.f:20.f;
             if(e.hasArrow)tail=42;
             else if(!e.hint.empty()){
                 float tw=std::min(W*.4f,13+7.f*(float)e.hint.size());tail=tw+24;
@@ -419,7 +434,7 @@ struct Flyout {
         if(root)monogram(g,16,12,25);
           else{
               int id=field?GetDlgCtrlID(field):0;
-              int glyph=stack.size()>1?0xe72b:field&&GetPropW(field,L"Mo.PrintField")?0xe749:annotationColor(id)?0xe790:
+              int glyph=stack.size()>1?0xe72b:mode==dockMenu?0xe713:field&&GetPropW(field,L"Mo.PrintField")?0xe749:annotationColor(id)?0xe790:
                         (id>=annAlign&&id<=annOpacity)||mode==5||mode==penMenu?0xe70f:id==IDC_DEFAULT_LAYOUT?0xe8a5:
                         mode==shelfGroupMenu?0xe8b7:mode==shelfSortMenu?0xe8cb:mode==2||mode==3?0xe71e:mode==4?0xe737:0xe8a5;
               box(g,14,11,28,28,9,active());symbol(g,glyph,28,25,14,violet());

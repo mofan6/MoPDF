@@ -946,7 +946,7 @@ HWND Wnd::CreateControl(const CreateControlArgs& args) {
     if (args.parent) {
         style |= WS_CHILD;
     }
-    if (args.visible) {
+    if (args.visible && IsVisible()) {
         style |= WS_VISIBLE;
     } else {
         style &= ~WS_VISIBLE;
@@ -1154,7 +1154,7 @@ bool PreTranslateMessage(MSG& msg) {
 }
 
 void SizeToIdealSize(Wnd* wnd) {
-    if (!wnd || !wnd->hwnd) {
+    if (!wnd || !wnd->hwnd || wnd->GetVisibility() == Visibility::Collapse) {
         return;
     }
     auto size = wnd->GetIdealSize();

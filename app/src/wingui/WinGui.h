@@ -705,7 +705,7 @@ struct TabInfo {
     Rect rClose;    // visible cross
     Rect closeHit;  // full hover and click target
     Mo::Spring closeTint{0,0,0,76};
-    Mo::SegmentMotion activeTint, feedback;
+    Mo::SegmentMotion activeTint;
     Mo::Glide left;
 };
 

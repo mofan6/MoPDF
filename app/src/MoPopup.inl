@@ -59,7 +59,36 @@ struct PressSnapshot {
     int scheme=-1;
     double time=0;
     UINT_PTR timer=0;
+    std::unique_ptr<Surface> reduced;
+    PTP_WORK blur=nullptr;
+    RECT area{};
+    float sigma=0;
+    // Keep HWND/DC work on the UI thread. Only filter our private DIB pixels
+    // in parallel with native control creation. A cancelled press owns no UI.
+    static void CALLBACK filter(PTP_CALLBACK_INSTANCE,void* context,PTP_WORK){
+        auto& job=*static_cast<PressSnapshot*>(context);
+        job.reduced->blurQuarter(job.sigma);
+    }
+    void prepareBlur(){
+        if(!frame.dc)return;
+        FrameMask clip;
+        clip.init(owner,bounds);
+        area=clip.rect;
+        sigma=8*scale(owner);
+        reduced=std::make_unique<Surface>();
+        if(!reduced->sampleQuarter(frame,area)||!(blur=CreateThreadpoolWork(filter,this,nullptr))){
+            reduced.reset();return;
+        }
+        SubmitThreadpoolWork(blur);
+    }
+    void finishBlur(bool cancel){
+        if(!blur)return;
+        WaitForThreadpoolWorkCallbacks(blur,cancel);
+        CloseThreadpoolWork(blur);blur=nullptr;
+    }
     void discard(){
+        finishBlur(true);
+        reduced.reset();
         if(timer)KillTimer(nullptr,timer);
         timer=0;owner=nullptr;frame.reset();
     }
@@ -167,7 +196,7 @@ struct GlassHost {
             Rect r=WindowRect(h);
             auto bg=depthOf(parent);
             if(bg&&!bg->inputOnly&&bg->anchor==h){
-                sheet.glass(g,w,height,(float)radius,bg->backdrop(),r.x-bg->bounds.x,r.y-bg->bounds.y);
+                sheet.glass(g,w,height,(float)radius,bg->quarter.get(),r.x-bg->bounds.x,r.y-bg->bounds.y,true);
                 return;
             }
             if(!pending&&!opening&&parent&&(fallback.dc||fallback.snapshot(parent))){
@@ -410,7 +439,9 @@ struct GlassHost {
             return;
         }
         bounds=WindowRect(h);opening=true;pending=false;
-        UpdateWindow(h);
+        // WM_PRINT renders the whole editor into the entrance layer. Let
+        // Windows paint the live controls normally once the layer is up.
+        if(!annotationEditor(h))UpdateWindow(h);
         if(parent&&radius>=14)removeExit(parent);
         bool gpu=!child&&warmed();
         // A dropdown keeps its own glass and spring but leaves the owner sharp.

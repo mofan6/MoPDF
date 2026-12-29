@@ -388,8 +388,9 @@ static int MarkCategory(AnnotationType type) {
 }
 
 static void RebuildAnnotationsListBox(EditAnnotationsWindow* ew) {
-    int category = ew->filter->GetCurrentSelection();
-    std::wstring query = ToWStrTemp(ew->search->GetTextTemp());
+    int category = ew->filter ? ew->filter->GetCurrentSelection() : 0;
+    std::wstring query;
+    if (ew->search) query = ToWStrTemp(ew->search->GetTextTemp());
     auto model = new ListBoxModelStrings();
     ew->annotations.Clear();
     for (auto a : ew->all) {
@@ -510,19 +511,20 @@ bool EditAnnotationsWindow::PreTranslateMessage(MSG& msg) {
     if (msg.message == WM_KEYDOWN) {
         int key = (int)msg.wParam;
         auto target = ::GetFocus();
-        if (key == 'F' && IsCtrlPressed() && !all.empty()) {
+        HWND searchBox = search ? search->hwnd : nullptr;
+        if (key == 'F' && IsCtrlPressed() && searchBox && !all.empty()) {
             HwndSetFocus(search->hwnd);
             search->SelectAll();
             return true;
         }
-        if (key == VK_RETURN && target == search->hwnd && !annotations.empty()) {
+        if (key == VK_RETURN && target == searchBox && !annotations.empty()) {
             SetSelectedAnnotation(tab, annotations[0], false, EditAnnotFocus::List);
             return true;
         }
-        if (target != search->hwnd && key == 'Z' && IsCtrlPressed()) {
+        if (target != searchBox && key == 'Z' && IsCtrlPressed()) {
             return Mo::replayMark(tab->win, IsShiftPressed());
         }
-        if (key == VK_ESCAPE && (GetWindowTextLengthW(search->hwnd) || filter->GetCurrentSelection() > 0)) {
+        if (key == VK_ESCAPE && searchBox && (GetWindowTextLengthW(searchBox) || filter->GetCurrentSelection() > 0)) {
             ClearAnnotationFilter(this);
             return true;
         }
@@ -1009,7 +1011,9 @@ static void OpacityChanging(EditAnnotationsWindow* ew, Trackbar::PositionChangin
     NotifyAnnotationsChanged(ew);
 }
 
-// TODO: maybe use ew->tab->selectedAnnotation instead of annot
+// Construct only the controls used by the current selection. Later selections
+// keep existing HWNDs, event handlers, focus order and the same glass skin.
+static void CreateAnnotationControls(EditAnnotationsWindow* ew, Annotation* annot = nullptr);
 static void UpdateUIForSelectedAnnotation(EditAnnotationsWindow* ew, Annotation* annot, bool isNew = false,
                                           EditAnnotFocus focus = EditAnnotFocus::Default) {
     int itemNo = annot ? ew->annotations.Find(annot) : -1;
@@ -1017,6 +1021,7 @@ static void UpdateUIForSelectedAnnotation(EditAnnotationsWindow* ew, Annotation*
     bool layoutChanged = false;
     std::fill(std::begin(ew->show), std::end(ew->show), false);
     if (annot) {
+        CreateAnnotationControls(ew, annot);
         DoRect(ew, annot);
         DoAuthor(ew, annot);
         DoModificationDate(ew, annot);
@@ -1129,7 +1134,8 @@ void UpdateAnnotationsList(EditAnnotationsWindow* ew) {
     auto engine = GetEngineMupdf(ew);
     EngineMupdfGetAnnotations(engine, ew->all);
     ew->index.clear();
-    if (ew->all.empty()) {
+    if (!ew->listBox || (!ew->search && !ew->all.empty())) CreateAnnotationControls(ew);
+    if (ew->all.empty() && ew->search) {
         ew->filtering = true;
         ew->search->SetText("");
         ew->filter->SetCurrentSelection(0);
@@ -1243,16 +1249,28 @@ static void ReturnToDocument(EditAnnotationsWindow* ew) {
     PostMessageW(ew->hwnd, WM_CLOSE, 0, 0);
 }
 
-static void CreateAnnotationControls(EditAnnotationsWindow* ew) {
+static void CreateAnnotationControls(EditAnnotationsWindow* ew, Annotation* annot) {
     using namespace Mo;
     auto create = [&](int id, auto* control, auto args) {
         args.parent = ew->hwnd;
         args.font = GetAppFont();
         args.isRtl = IsUIRtl();
+        // New fields may join a live popup. Keep them hidden until populated
+        // and positioned with the rest of the selected annotation.
+        bool addFilter = ew->listBox && (id == annSearch || id == annFilter);
+        if (annot || addFilter) control->visibility = Visibility::Collapse;
         HWND child = control->Create(args);
         ReportIf(!child);
         SetWindowLongPtrW(child, GWLP_ID, id);
-        ew->controls.Append(control);
+        int pos = ew->controls.Size();
+        if (annot) {
+            // Search, filter and list precede the editor. Its controls have
+            // consecutive IDs, followed by the history and save buttons.
+            while (pos > 3 && GetDlgCtrlID(ew->controls[pos - 1]->hwnd) > id) --pos;
+        }
+        if (addFilter) pos = id == annSearch ? 0 : 1;
+        if (annot || addFilter) dressAnnotationField(ew->hwnd, child);
+        ew->controls.InsertAt(pos, control);
         return control;
     };
     auto label = [&](int id, const char* text = nullptr) {
@@ -1281,62 +1299,87 @@ static void CreateAnnotationControls(EditAnnotationsWindow* ew) {
         return button;
     };
 
-    ew->search = create(annSearch, new Edit(), Edit::CreateArgs{});
-    ew->search->onTextChanged = MkFunc0(FilterAnnotations, ew);
-    ew->filter = choice(annFilter, FilterAnnotations);
-    StrVec filters;
-    filters.Append(local("All", "全部类型", "All types"));
-    filters.Append(local("Highlight", "文本标记", "Markup"));
-    filters.Append(local("Ink", "手写", "Ink"));
-    filters.Append(local("Text", "文字便笺", "Notes"));
-    filters.Append(local("Shapes", "图形", "Shapes"));
-    filters.Append(local("Other", "其他", "Other"));
-    ew->filter->SetItems(filters);
-    ew->filter->SetCurrentSelection(0);
-    ew->listBox = create(annList, new ListBox(), ListBox::CreateArgs{});
-    ew->listBox->onSelectionChanged = MkFunc0(ListBoxSelectionChanged, ew);
-    ew->staticRect = label(annRect);
-    ew->staticPopup = label(annPopup);
-    ew->staticAuthor = label(annAuthor);
-    ew->staticModificationDate = label(annDate);
-    ew->staticContents = label(annContentsLabel, local("Contents:", "标注内容", "Note"));
-    Edit::CreateArgs edit;
-    edit.isMultiLine = true;
-    ew->editContents = create(annContents, new Edit(), edit);
-    ew->editContents->onTextChanged = MkFunc0(ContentsChanged, ew);
-
-    ew->staticTextAlignment = label(annAlignLabel, _TRA("Text Alignment:"));
-    ew->dropDownTextAlignment = choice(annAlign, TextAlignmentSelectionChanged);
-    ew->staticTextFont = label(annFontLabel, _TRA("Text Font:"));
-    ew->dropDownTextFont = choice(annFont, TextFontSelectionChanged);
-    ew->staticTextSize = label(annSizeLabel);
-    ew->trackbarTextSize = slider(annSize, 8, 36, TextFontSizeChanging);
-    ew->staticTextColor = label(annTextColorLabel, _TRA("Text Color:"));
-    ew->dropDownTextColor = choice(annTextColor, TextColorSelectionChanged);
-    ew->staticLineStart = label(annLineStartLabel, _TRA("Line Start:"));
-    ew->dropDownLineStart = choice(annLineStart, LineStartSelectionChanged);
-    ew->staticLineEnd = label(annLineEndLabel, _TRA("Line End:"));
-    ew->dropDownLineEnd = choice(annLineEnd, LineEndSelectionChanged);
-    ew->staticIcon = label(annIconLabel, _TRA("Icon:"));
-    ew->dropDownIcon = choice(annIcon, IconSelectionChanged);
-    ew->staticBorder = label(annBorderLabel);
-    ew->trackbarBorder = slider(annBorder, borderWidthMin, borderWidthMax, BorderWidthChanging);
-    ew->staticColor = label(annColorLabel);
-    ew->dropDownColor = choice(annColor, ColorSelectionChanged);
-    ew->staticInteriorColor = label(annFillLabel, _TRA("Interior Color:"));
-    ew->dropDownInteriorColor = choice(annFill, InteriorColorSelectionChanged);
-    ew->staticOpacity = label(annOpacityLabel);
-    ew->trackbarOpacity = slider(annOpacity, 0, 255, OpacityChanging);
-
-    ew->buttonSaveAttachment = action(annSaveFile, local("Save...", "保存附件", "Save attachment"), AttachmentUnavailable);
-    ew->buttonEmbedAttachment = action(annEmbedFile, local("Embed...", "嵌入附件", "Embed attachment"), AttachmentUnavailable);
-    ew->buttonDelete = action(annDelete, local("Delete Annotation", "删除标注", "Delete"), ButtonDeleteHandler);
-    ew->undo = action(annUndo, local("Undo", "撤销", "Undo"), UndoEdit);
-    ew->redo = action(annRedo, local("Redo", "重做", "Redo"), RedoEdit);
-    ew->buttonSaveToCurrentFile = action(annSave, local("Save changes to existing PDF", "保存到当前 PDF", "Save PDF"), ButtonSaveToCurrentPDFHandler);
-    ew->buttonSaveToNewFile = action(annSaveAs, local("Save changes to a new PDF", "另存为新 PDF", "Save a copy"), ButtonSaveToNewFileHandler);
-    ew->buttonDone = action(annDone, local("Close", "返回文档", "Back to document"), ReturnToDocument);
-    ew->applyFields(false);
+    if (!annot) {
+        // Search and filtering are absent from the empty view. A reload or
+        // the first undo can populate that same window without reopening it.
+        if (!ew->all.empty() && !ew->search) {
+            ew->search = create(annSearch, new Edit(), Edit::CreateArgs{});
+            ew->search->onTextChanged = MkFunc0(FilterAnnotations, ew);
+            ew->filter = choice(annFilter, FilterAnnotations);
+            StrVec filters;
+            filters.Append(local("All", "全部类型", "All types"));
+            filters.Append(local("Highlight", "文本标记", "Markup"));
+            filters.Append(local("Ink", "手写", "Ink"));
+            filters.Append(local("Text", "文字便笺", "Notes"));
+            filters.Append(local("Shapes", "图形", "Shapes"));
+            filters.Append(local("Other", "其他", "Other"));
+            ew->filter->SetItems(filters);
+            ew->filter->SetCurrentSelection(0);
+        }
+        if (ew->listBox) return;
+        ew->listBox = create(annList, new ListBox(), ListBox::CreateArgs{});
+        ew->listBox->onSelectionChanged = MkFunc0(ListBoxSelectionChanged, ew);
+        ew->undo = action(annUndo, local("Undo", "撤销", "Undo"), UndoEdit);
+        ew->redo = action(annRedo, local("Redo", "重做", "Redo"), RedoEdit);
+        ew->buttonSaveToCurrentFile = action(annSave, local("Save changes to existing PDF", "保存到当前 PDF", "Save PDF"), ButtonSaveToCurrentPDFHandler);
+        ew->buttonSaveToNewFile = action(annSaveAs, local("Save changes to a new PDF", "另存为新 PDF", "Save a copy"), ButtonSaveToNewFileHandler);
+        ew->buttonDone = action(annDone, local("Close", "返回文档", "Back to document"), ReturnToDocument);
+        return;
+    }
+    auto type = annot->type;
+    if (!ew->editContents) {
+        ew->staticRect = label(annRect);
+        ew->staticPopup = label(annPopup);
+        ew->staticAuthor = label(annAuthor);
+        ew->staticModificationDate = label(annDate);
+        ew->staticContents = label(annContentsLabel, local("Contents:", "标注内容", "Note"));
+        Edit::CreateArgs edit;
+        edit.isMultiLine = true;
+        ew->editContents = create(annContents, new Edit(), edit);
+        ew->editContents->onTextChanged = MkFunc0(ContentsChanged, ew);
+        ew->buttonDelete = action(annDelete, local("Delete Annotation", "删除标注", "Delete"), ButtonDeleteHandler);
+    }
+    if (type == AnnotationType::FreeText && !ew->dropDownTextAlignment) {
+        ew->staticTextAlignment = label(annAlignLabel, _TRA("Text Alignment:"));
+        ew->dropDownTextAlignment = choice(annAlign, TextAlignmentSelectionChanged);
+        ew->staticTextFont = label(annFontLabel, _TRA("Text Font:"));
+        ew->dropDownTextFont = choice(annFont, TextFontSelectionChanged);
+        ew->staticTextSize = label(annSizeLabel);
+        ew->trackbarTextSize = slider(annSize, 8, 36, TextFontSizeChanging);
+        ew->staticTextColor = label(annTextColorLabel, _TRA("Text Color:"));
+        ew->dropDownTextColor = choice(annTextColor, TextColorSelectionChanged);
+    }
+    if (type == AnnotationType::Line && !ew->dropDownLineStart) {
+        ew->staticLineStart = label(annLineStartLabel, _TRA("Line Start:"));
+        ew->dropDownLineStart = choice(annLineStart, LineStartSelectionChanged);
+        ew->staticLineEnd = label(annLineEndLabel, _TRA("Line End:"));
+        ew->dropDownLineEnd = choice(annLineEnd, LineEndSelectionChanged);
+    }
+    if (!ew->dropDownIcon && (type == AnnotationType::Text || type == AnnotationType::FileAttachment ||
+                              type == AnnotationType::Sound || type == AnnotationType::Stamp)) {
+        ew->staticIcon = label(annIconLabel, _TRA("Icon:"));
+        ew->dropDownIcon = choice(annIcon, IconSelectionChanged);
+    }
+    if (!ew->trackbarBorder && AnnotationSupportsBorder(type)) {
+        ew->staticBorder = label(annBorderLabel);
+        ew->trackbarBorder = slider(annBorder, borderWidthMin, borderWidthMax, BorderWidthChanging);
+    }
+    if (!ew->dropDownColor && AnnotationSupportsColor(type)) {
+        ew->staticColor = label(annColorLabel);
+        ew->dropDownColor = choice(annColor, ColorSelectionChanged);
+    }
+    if (!ew->dropDownInteriorColor && AnnotationSupportsInteriorColor(type)) {
+        ew->staticInteriorColor = label(annFillLabel, _TRA("Interior Color:"));
+        ew->dropDownInteriorColor = choice(annFill, InteriorColorSelectionChanged);
+    }
+    if (!ew->trackbarOpacity && (type == AnnotationType::Highlight || type == AnnotationType::Ink)) {
+        ew->staticOpacity = label(annOpacityLabel);
+        ew->trackbarOpacity = slider(annOpacity, 0, 255, OpacityChanging);
+    }
+    if (type == AnnotationType::FileAttachment && !ew->buttonSaveAttachment) {
+        ew->buttonSaveAttachment = action(annSaveFile, local("Save...", "保存附件", "Save attachment"), AttachmentUnavailable);
+        ew->buttonEmbedAttachment = action(annEmbedFile, local("Embed...", "嵌入附件", "Embed attachment"), AttachmentUnavailable);
+    }
 }
 
 void ShowEditAnnotationsWindow(WindowTab* tab, Annotation* annot, EditAnnotFocus focus) {
@@ -1379,7 +1422,6 @@ void ShowEditAnnotationsWindow(WindowTab* tab, Annotation* annot, EditAnnotFocus
     ew->tab = tab;
     ew->CreateCustom(args);
     SetWindowLongPtrW(ew->hwnd, GWLP_HWNDPARENT, (LONG_PTR)owner);
-    CreateAnnotationControls(ew);
     tab->editAnnotsWindow = ew;
     UpdateAnnotationsList(ew);
 
@@ -1410,7 +1452,8 @@ void ShowEditAnnotationsWindow(WindowTab* tab, Annotation* annot, EditAnnotFocus
     ShowWindow(ew->hwnd, SW_SHOW);
     if (empty) HwndSetFocus(IsWindowEnabled(ew->buttonSaveToCurrentFile->hwnd) ?
                             ew->buttonSaveToCurrentFile->hwnd : ew->buttonDone->hwnd);
-    else if (focus == EditAnnotFocus::Edit || (annot && annot->type == AnnotationType::FreeText && focus != EditAnnotFocus::List))
+    else if (ew->editContents && (focus == EditAnnotFocus::Edit ||
+             (annot && annot->type == AnnotationType::FreeText && focus != EditAnnotFocus::List)))
         HwndSetFocus(ew->editContents->hwnd);
     else HwndSetFocus(ew->listBox->hwnd);
 }
