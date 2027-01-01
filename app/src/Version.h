@@ -3,10 +3,10 @@
 
 // CURR_VERSION can be over-written externally
 #ifndef CURR_VERSION
-#define CURR_VERSION 1.2.5
+#define CURR_VERSION 1.2.6
 #endif
 #ifndef CURR_VERSION_COMMA
-#define CURR_VERSION_COMMA 1,2,5
+#define CURR_VERSION_COMMA 1,2,6
 #endif
 
 // this is sth. like "3.5"
@@ -51,7 +51,7 @@
 #endif
 #define CURR_VERSION_STR TEXT(CURR_VERSION_STRA)
 
-#define kCopyrightStr      "Copyright 2006-2026 MoPDF and upstream contributors (GPLv3)"
+#define kCopyrightStr      "Copyright 2006-2027 MoPDF and upstream contributors (GPLv3)"
 #define kPublisherStr      "MoPDF Community Edition"
 
 #define kAppName        "MoPDF"

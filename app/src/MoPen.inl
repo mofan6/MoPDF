@@ -140,11 +140,36 @@ static void textMarkGlyph(G& g,int index,float x,float y,C c,float hover=0){
         }break;
     }
 }
+static void annotationLibraryGlyph(G& g,float x,float y,C color){
+    auto state=g.Save();
+    g.TranslateTransform(x,y);
+    gp::Pen pen(color,1.2f);
+    pen.SetLineJoin(gp::LineJoinRound);
+    pen.SetLineCap(gp::LineCapRound,gp::LineCapRound,gp::DashCapRound);
+    // Leave the page open around the pencil so both stay legible at 16 DIP.
+    gp::GraphicsPath icon;
+    icon.AddLine(5.f,-3.25f,5.f,-5.5f);
+    icon.AddArc(1.f,-7.5f,4.f,4.f,0.f,-90.f);
+    icon.AddArc(-7.f,-7.5f,4.f,4.f,270.f,-90.f);
+    icon.AddArc(-7.f,3.5f,4.f,4.f,180.f,-90.f);
+    icon.AddLine(-5.f,7.5f,-2.8f,7.5f);
+    icon.StartFigure();
+    icon.AddLine(-4.f,-4.f,2.f,-4.f);
+    icon.StartFigure();
+    icon.AddLine(-4.f,-.6f,-.25f,-.6f);
+    icon.StartFigure();
+    icon.AddLine(-.25f,7.5f,.3f,4.85f);
+    icon.AddBezier(5.5f,-.35f,6.9f,-1.75f,9.f,.35f,7.6f,1.75f);
+    icon.AddLine(7.6f,1.75f,2.4f,6.95f);
+    icon.CloseFigure();
+    g.DrawPath(&pen,&icon);
+    g.Restore(state);
+}
 static void drawTool(G& g,PaperTools& tools,int cmd,float x,float y,float width,C c,float hover){
     if(cmd==handCell){handGlyph(g,x,y,c);return;}
     if(cmd==undoCell){symbol(g,0xe7a7,x,y,16,c);return;}
     if(cmd==redoCell){symbol(g,0xe7a6,x,y,16,c);return;}
-    if(cmd==libraryCell){symbol(g,0xe8fd,x,y,16,c);return;}
+    if(cmd==libraryCell){annotationLibraryGlyph(g,x,y,c);return;}
     if(cmd==shapeCell){shapeGlyph(g,tools.mode==shapeCell?tools.shape:defaultShape(),x,y,c);return;}
     if(cmd==markerCell){textMarkGlyph(g,tools.textMark,x,y,c,hover);return;}
     if(directMark(cmd)){textMarkGlyph(g,cmd-firstMarkCell,x,y,c,hover);return;}
@@ -226,8 +251,10 @@ static bool drawPenOption(G& g,int id,float W,float y,bool checked,C c){
         return true;
     }
     if(id==toolId+handCell-undoCell){handGlyph(g,26,y,c);return true;}
-    if(id>=toolId&&id<=toolId+libraryCell-undoCell){
-        const int icons[]={0xe7a7,0xe7e6,0xe790,0xe70f,0xe790,0xe75c,0xe8d2,0xe7a6,0xe7a8,0xe8fd};
+    if(id==toolId+libraryCell-undoCell){annotationLibraryGlyph(g,26,y,c);return true;}
+    if(id>=toolId&&id<toolId+libraryCell-undoCell){
+        static constexpr int icons[]={0xe7a7,0xe7e6,0xe790,0xe70f,0xe790,0xe75c,0xe8d2,0xe7a6,0xe7a8};
+        static_assert(dimofi(icons)==libraryCell-undoCell);
         symbol(g,icons[id-toolId],26,y,15,c);return true;
     }
     return false;

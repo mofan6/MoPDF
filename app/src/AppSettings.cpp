@@ -28,6 +28,7 @@
 #include "ExternalViewers.h"
 #include "Flags.h"
 #include "MainWindow.h"
+#include "Caption.h"
 #include "HomePage.h"
 #include "AppSettings.h"
 #include "AppTools.h"
@@ -525,6 +526,7 @@ static void ReloadSettings() {
     const char* uiLanguage = str::DupTemp(gGlobalPrefs->uiLanguage);
     bool showToolbar = gGlobalPrefs->showToolbar;
     bool floatingToolbar = gGlobalPrefs->floatingToolbar;
+    bool mergedMenu = gGlobalPrefs->mergeMenuIntoLogo;
     int toolbarOverrides = gGlobalPrefs->toolbarOverrides;
     bool seamless = gGlobalPrefs->seamlessContinuous;
     Size fixedGap = gGlobalPrefs->fixedPageUI.pageSpacing;
@@ -536,6 +538,7 @@ static void ReloadSettings() {
     ok = LoadSettings();
     ReportIf(!ok || !gGlobalPrefs);
 
+    if (gGlobalPrefs->mergeMenuIntoLogo != mergedMenu) RefreshCaptionMenus();
     RefreshBookShelves();
     // TODO: about window doesn't have to be at position 0
     if (gWindows.size() > 0 && gWindows.at(0)->IsCurrentTabAbout()) {

@@ -68,6 +68,8 @@
 #define IDC_RTL_COMICS                  1073
 #define IDC_REMEMBER_PLACEMENT          1074
 #define IDC_RESTORE_SESSION             1075
+#define IDC_MERGE_MENU_INTO_LOGO        1076
+#define IDC_SKIP_STARTUP_UPDATE_CHECK   1077
 #define IDC_TOC_LABEL_WITH_CLOSE        1101
 #define IDC_FAV_LABEL_WITH_CLOSE        1106
 #define IDB_RELOADING_CUE               2010

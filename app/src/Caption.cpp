@@ -289,7 +289,7 @@ static LRESULT CALLBACK WndProcCaption(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 }
 
 void OpenSystemMenu(MainWindow* win) {
-    HWND hwndSysMenu = win->caption->btn[CB_SYSTEM_MENU].hwnd;
+    HWND hwndSysMenu = win->caption->btn[gGlobalPrefs->mergeMenuIntoLogo ? CB_MENU : CB_SYSTEM_MENU].hwnd;
     HMENU systemMenu = GetUpdatedSystemMenu(win->hwndFrame, false);
     RECT rc;
     GetWindowRect(hwndSysMenu, &rc);
@@ -347,9 +347,9 @@ static LRESULT CALLBACK WndProcButton(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         case WM_RBUTTONUP:
         case WM_LBUTTONUP:
-            if (CB_SYSTEM_MENU == index) {
-                // Open system menu on click if not dragged (mouse move + left click
-                // will trigger system move, see MOUSEMOVE event)
+            // In compact mode left-click is the regular menu, right-click still reaches the window menu.
+            if (win && (index == CB_SYSTEM_MENU ||
+                        (msg == WM_RBUTTONUP && index == CB_MENU && gGlobalPrefs->mergeMenuIntoLogo))) {
                 OpenSystemMenu(win);
             }
             break;
@@ -454,14 +454,17 @@ void RelayoutCaption(MainWindow* win) {
         button->margins = {0, topMargin, 0, 0};
     }
 
-    button = &ci->btn[CB_SYSTEM_MENU];
+    // Keep a single main-menu control and anchor for both the mouse and keyboard.
     int tabHeight = GetTabbarHeight(win->hwndFrame);
     rc.y += rc.dy - tabHeight;
-    dh.SetWindowPos(button->hwnd, nullptr, rc.x, rc.y, tabHeight, tabHeight, SWP_NOZORDER);
-    button->margins = {0, 0, 0, 0};
-
-    rc.x += tabHeight;
-    rc.dx -= tabHeight;
+    bool merged = gGlobalPrefs->mergeMenuIntoLogo;
+    button = &ci->btn[CB_SYSTEM_MENU];
+    dh.SetWindowPos(button->hwnd, nullptr, rc.x, rc.y, tabHeight, tabHeight,
+                    SWP_NOZORDER | SWP_NOACTIVATE | (merged ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
+    if (!merged) {
+        rc.x += tabHeight;
+        rc.dx -= tabHeight;
+    }
     button = &ci->btn[CB_MENU];
     dh.SetWindowPos(button->hwnd, nullptr, rc.x, rc.y, tabHeight, tabHeight, SWP_NOZORDER);
     button->margins = {0, 0, 0, 0};
@@ -472,6 +475,14 @@ void RelayoutCaption(MainWindow* win) {
     dh.End();
 
     UpdateTabWidth(win);
+}
+
+void RefreshCaptionMenus() {
+    for (auto win : gWindows) {
+        if (!win->tabsInTitlebar || win->isBeingClosed) continue;
+        RelayoutCaption(win);
+        RedrawWindow(win->hwndCaption, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
 }
 
 static void DrawCaptionButton(DRAWITEMSTRUCT* item, MainWindow* win) {
@@ -543,7 +554,7 @@ static void DrawCaptionButton(DRAWITEMSTRUCT* item, MainWindow* win) {
     }
 
     // draw menu's button
-    if (button == CB_MENU) {
+    if (button == CB_MENU && !gGlobalPrefs->mergeMenuIntoLogo) {
         PaintCaptionBackground(memDC, win, false);
         Graphics gfx(memDC);
 
@@ -571,10 +582,11 @@ static void DrawCaptionButton(DRAWITEMSTRUCT* item, MainWindow* win) {
                 squircle.CloseFigure();gfx.FillPath(&dot,&squircle);
             }
         }
-    } else if (button == CB_SYSTEM_MENU) {
+    } else if (button == CB_SYSTEM_MENU || button == CB_MENU) {
         PaintCaptionBackground(memDC, win, false);
         const int edge = DpiScale(win->hwndFrame, 20);
-        Mo::captionMark(memDC,(rButton.dx-edge)/2,(rButton.dy-edge)/2,edge);
+        bool hot = button == CB_MENU && (stateId == CBS_HOT || stateId == CBS_PUSHED || (item->itemState & ODS_FOCUS));
+        Mo::captionMark(memDC, (rButton.dx - edge) / 2, (rButton.dy - edge) / 2, edge, hot);
     }
 
     buffer.Flush(item->hDC);

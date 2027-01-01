@@ -3945,6 +3945,7 @@ static void ShowOptionsDialog(MainWindow* win) {
     bool oldRtl = gGlobalPrefs->comicBookUI.cbxMangaMode;
     bool oldPdfium = gGlobalPrefs->usePdfium;
     bool oldToc = gGlobalPrefs->showToc;
+    bool oldMergedMenu = gGlobalPrefs->mergeMenuIntoLogo;
     if (IDOK != Dialog_Settings(win->hwndFrame) || !IsMainWindowValid(win)) return;
 
     auto prefs = gGlobalPrefs;
@@ -3952,6 +3953,7 @@ static void ShowOptionsDialog(MainWindow* win) {
         gFileHistory.Clear(true);
         DeleteThumbnailCacheDirectory();
     }
+    if (oldMergedMenu != prefs->mergeMenuIntoLogo) RefreshCaptionMenus();
     if (oldPdfium != prefs->usePdfium) Mo::refreshPdfRenderer();
     if (oldRtl != prefs->comicBookUI.cbxMangaMode) {
         bool enabled = prefs->comicBookUI.cbxMangaMode;

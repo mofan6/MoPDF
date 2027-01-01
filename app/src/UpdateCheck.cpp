@@ -130,7 +130,8 @@ void Finish(Release* result) {
     AutoDelete cleanup(result);
     pending = nullptr;
     bool newer = result->ok && CompareProgramVersion(result->Version(), CURR_VERSION_STRA) > 0;
-    if (!result->manual && !newer) return;
+    // A user can opt out while the startup request is still in flight.
+    if (!result->manual && (!newer || gGlobalPrefs->skipStartupUpdateCheck)) return;
 
     auto win = FindMainWindowByHwnd(result->frame);
     if (!win && !result->manual) win = FindMainWindowByHwnd(gLastActiveFrameHwnd);
@@ -178,6 +179,7 @@ void OpenProjectPage(MainWindow* win, bool manual) {
 
 void StartAsyncUpdateCheck(MainWindow* win, UpdateCheck type) {
     if (!win || win->isBeingClosed || !HasPermission(Perm::InternetAccess)) return;
+    if (type == UpdateCheck::Automatic && gGlobalPrefs->skipStartupUpdateCheck) return;
     bool start = !pending;
     if (start) {
         pending = new Release;

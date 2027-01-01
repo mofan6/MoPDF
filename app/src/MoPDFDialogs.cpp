@@ -862,6 +862,10 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                 toggle(IDC_REMEMBER_PLACEMENT, prefs->rememberWindowPosition,
                        Mo::local("Remember window position", "记住窗口位置和大小"));
                 toggle(IDC_RESTORE_SESSION, prefs->restoreSession, Mo::local("Restore last session", "恢复上次会话"));
+                toggle(IDC_MERGE_MENU_INTO_LOGO, prefs->mergeMenuIntoLogo,
+                       Mo::local("Use M as main menu", "将主菜单合并到 M"));
+                toggle(IDC_SKIP_STARTUP_UPDATE_CHECK, prefs->skipStartupUpdateCheck,
+                       Mo::local("Skip startup update check", "启动时跳过更新检查"));
                 EnableHistoryOptions(hDlg);
             }
             HwndSetText(hDlg, Mo::local("&Options", "阅读设置", "Reading preferences"));
@@ -935,7 +939,8 @@ static INT_PTR CALLBACK Dialog_Settings_Proc(HWND hDlg, UINT msg, WPARAM wp, LPA
                     prefs->rememberStatePerDocument =
                         (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_REMEMBER_STATE_PER_DOCUMENT));
                     prefs->useTabs = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_USE_TABS));
-                    prefs->checkForUpdates = false;
+                    prefs->mergeMenuIntoLogo = IsDlgButtonChecked(hDlg, IDC_MERGE_MENU_INTO_LOGO) == BST_CHECKED;
+                    prefs->skipStartupUpdateCheck = IsDlgButtonChecked(hDlg, IDC_SKIP_STARTUP_UPDATE_CHECK) == BST_CHECKED;
                     prefs->smoothScroll = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_SMOOTH_SCROLL));
                     prefs->rememberOpenedFiles = (BST_CHECKED == IsDlgButtonChecked(hDlg, IDC_REMEMBER_OPENED_FILES));
                     if (prefs->enableTeXEnhancements && CanAccessDisk()) {

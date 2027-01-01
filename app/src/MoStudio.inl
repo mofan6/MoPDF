@@ -22,8 +22,13 @@ static double nowMs(){
     static const double unit=[](){LARGE_INTEGER f{};QueryPerformanceFrequency(&f);return 1000.0/f.QuadPart;}();
     LARGE_INTEGER tick{};QueryPerformanceCounter(&tick);return tick.QuadPart*unit;
 }
-void captionMark(HDC dc,int x,int y,int edge){
-    G g(dc);g.SetPageUnit(gp::UnitPixel);g.SetSmoothingMode(gp::SmoothingModeAntiAlias);monogram(g,(float)x,(float)y,(float)edge);
+void captionMark(HDC dc,int x,int y,int edge,bool hot){
+    G g(dc);g.SetPageUnit(gp::UnitPixel);g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
+    if(hot){
+        float pad=edge*.23f;
+        box(g,x-pad,y-pad,edge+2*pad,edge+2*pad,edge*.45f,ink(colors().accent,38));
+    }
+    monogram(g,(float)x,(float)y,(float)edge);
 }
 static C fg(int a=255){return ink(colors().fg,a);}
 static C low(int a=255){return ink(colors().low,a);}

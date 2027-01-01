@@ -178,6 +178,7 @@ static void TestPreferenceMemory() {
     CHECK(prefs->showToolbar && !prefs->floatingToolbar && !prefs->seamlessContinuous);
     CHECK(prefs->floatingToolbarX == .5f && prefs->floatingToolbarY == 1.f && !prefs->floatingToolbarCollapsed);
     CHECK(prefs->toolbarOverrides == 0);
+    CHECK(!prefs->mergeMenuIntoLogo && !prefs->skipStartupUpdateCheck);
     auto& a = prefs->annotations;
     CHECK(a.markerColor == 0xffe24e && a.markerWidth == 14 && a.markerOpacity == 108);
     CHECK(a.penColor == 0x2964dc && a.penWidth == 3 && a.penOpacity == 255 && a.toolShape == 0);
@@ -190,6 +191,7 @@ static void TestPreferenceMemory() {
     prefs->floatingToolbarY = .75f;
     prefs->floatingToolbarCollapsed = true;
     prefs->toolbarOverrides = 0x425;
+    prefs->mergeMenuIntoLogo = true;
     a.markerColor = 0x74c69d;
     a.markerWidth = 10;
     a.markerOpacity = 64;
@@ -210,6 +212,7 @@ static void TestPreferenceMemory() {
     CHECK(restored->floatingToolbar && !restored->seamlessContinuous);
     CHECK(restored->floatingToolbarX == .125f && restored->floatingToolbarY == .75f && restored->floatingToolbarCollapsed);
     CHECK(restored->toolbarOverrides == 0x425);
+    CHECK(restored->mergeMenuIntoLogo && !restored->skipStartupUpdateCheck);
     auto& ink = restored->annotations;
     CHECK(ink.markerColor == 0x74c69d && ink.markerWidth == 10 && ink.markerOpacity == 64);
     CHECK(ink.penColor == 0x9259bb && ink.penWidth == 5 && ink.penOpacity == 191 && ink.toolShape == 2);
@@ -310,7 +313,10 @@ static void TestShelf() {
 
 static void TestReadingLayout() {
     auto original = gGlobalPrefs;
-    auto prefs = NewGlobalPrefs("ShowToolbar = true\nSmoothScroll = false\n");
+    // Older releases always wrote CheckForUpdates = false, even when checking on startup.
+    auto prefs = NewGlobalPrefs("ShowToolbar = true\nSmoothScroll = false\nCheckForUpdates = false\n");
+    CHECK(!prefs->mergeMenuIntoLogo && !prefs->skipStartupUpdateCheck);
+    prefs->skipStartupUpdateCheck = true;
     CHECK(prefs->showToolbar && !prefs->floatingToolbar && !prefs->seamlessContinuous);
     CHECK(prefs->rememberWindowPosition && !prefs->usePdfium);
     prefs->rememberWindowPosition = false;
@@ -323,6 +329,7 @@ static void TestReadingLayout() {
     bytes.Free();
     CHECK(prefs->floatingToolbar && prefs->seamlessContinuous && prefs->showToolbar && !prefs->smoothScroll);
     CHECK(!prefs->rememberWindowPosition && prefs->usePdfium && prefs->comicBookUI.cbxMangaMode);
+    CHECK(!prefs->mergeMenuIntoLogo && prefs->skipStartupUpdateCheck);
     CHECK(prefs->fixedPageUI.pageSpacing == Size(7, 23));
     {
         auto engine = CreateEngineMupdfFromData(ByteSlice(joinedSample), "joined.pdf", nullptr);

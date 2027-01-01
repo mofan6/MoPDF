@@ -575,7 +575,8 @@ const globalPrefs: Field[] = [
   mkComment(""),
   mkEmptyLine(),
 
-  mkField("CheckForUpdates", Bool, false, "reserved for update preferences"),
+  mkField("MergeMenuIntoLogo", Bool, false, "use the M logo as the main menu button"),
+  mkField("SkipStartupUpdateCheck", Bool, false, "skip checking for updates at startup only"),
   setVersion(
     setExpert(
       mkField(

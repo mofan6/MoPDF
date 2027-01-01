@@ -1,6 +1,6 @@
-# MoPDF 1.2.5 · Windows x64、x86 与 ARM64
+# MoPDF 1.2.6 · Windows x64、x86 与 ARM64
 
-当前版本修改于 2026-12-29。上游项目及第三方组件保留各自版权。发布或再分发时，请一并提供对应源代码和许可文本。
+当前版本修改于 2027-01-01。上游项目及第三方组件保留各自版权。发布或再分发时，请一并提供对应源代码和许可文本。
 
 ## 界面字体
 
@@ -75,6 +75,7 @@ Python 构建用 zlib 分块压缩界面字体，大型文档字体用 LZMA 分�
 
 ## 主要改动
 
+- 1.2.6 在阅读设置中加入主菜单合并和跳过启动更新检查两个选项，默认均关闭。工具栏和折叠菜单共用新的“管理标注”图标。
 - 1.2.5 支持右键自定义阅读工具栏。MoDock.inl 根据可用宽度排列四种文字标记，MoPen.inl 处理选中文字后标记和连续标记。EditAnnotations.cpp 按需创建标注属性控件，MoPopup.inl 在后台处理模糊采样，减少打开“管理标注”时的等待。标签切换保留底色动画，标题文字固定。
 - 1.2.4 新增多页合并打印。MoPrintLayout.h 定义预览与实际打印共用的页面顺序、旋转和缩放规则。TabsCtrl.cpp 更新了标签切换、关闭和补位动画。MoTransition.inl 在书架动画结束前先绘制目标页，减少闪烁。
 - 1.2.3 新增本地书架封面预览。FzImgReader.cpp 在工作线程中渲染首页，MoEpubCover.inl 读取 EPUB 内置封面。只保留当前页的预览图。启动时并行加载界面字体，文档按需创建页面对象，后台标签页会释放渲染缓存。
@@ -83,7 +84,7 @@ Python 构建用 zlib 分块压缩界面字体，大型文档字体用 LZMA 分�
 - src/MoHome.inl 和 src/MoLibrary.inl 负责原生 GDI+ 绘图、启动动效和文档记录列表。CanvasAboutUI.cpp 处理交互，Canvas.cpp 管理按需重绘。
 - Motion 的 cubicBezier 求解函数及 easeOut 控制点移植为 C++。浅色卡片描边、背景与弱填充采用 WPF UI 主题资源中的颜色值。未引入 Web 前端或 .NET 桌面运行库。
 - src/Theme.cpp、Toolbar.cpp、SvgIcons.cpp、Caption.cpp、wingui/TabsCtrl.cpp 和 wingui/TreeView.cpp 负责阅读界面。设置中的平滑滚动选项控制文档滚动。主页动画遵循 Windows 动画设置。
-- 修改窗口类、配置名、缓存目录、图标和版本资源。关闭上游更新检查与崩溃报告上传。程序每次正常启动时通过 WinHTTP 在后台查询 GitHub 最新正式版，仅在发现新版时提示。用户主动检查时显示进度和结果，启动时尚未结束的请求可直接复用。在线手册及项目主页由默认浏览器打开。阅读指南、字体和许可证以资源 401 至 408 内嵌，可从“关于”查看。
+- 修改窗口类、配置名、缓存目录、图标和版本资源。关闭上游更新检查与崩溃报告上传。程序默认在正常启动时通过 WinHTTP 查询 GitHub 最新正式版，仅在发现新版时提示。阅读设置中的 `SkipStartupUpdateCheck` 可以关闭启动检查，`MergeMenuIntoLogo` 可以让顶栏的 M 按钮打开主菜单。两项均默认关闭。旧版固定写入的 `CheckForUpdates = false` 不代表用户选择，升级时不据此关闭启动检查。用户主动检查时显示进度和结果，启动时尚未结束的请求可直接复用。在线手册及项目主页由默认浏览器打开。阅读指南、字体和许可证以资源 401 至 408 内嵌，可从“关于”查看。
 - gfx/MoPDF-icon.ps1 生成多尺寸图标。docs/make-mopdf-guide.py 可重新生成指南，需 ReportLab、pypdf 和上述华为字体文件。重新生成素材并非编译的必要步骤。
 - 保留原有的 PDF、电子书和图片阅读引擎。翻译表直接使用 MoPDF 字符串。旧版限制文件名、DDE 服务名、浏览器插件注册表键及环境变量集中在 src/LegacyInterop.h。新部署可使用 docs/mopdfrestrict.ini，同目录已有旧版策略文件时优先执行旧策略。
 

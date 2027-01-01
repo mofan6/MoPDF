@@ -388,8 +388,10 @@ struct SessionData {
 
 // Preferences are persisted in MoPDF-settings.txt
 struct GlobalPrefs {
-    // reserved for update preferences
-    bool checkForUpdates;
+    // use the M logo as the main menu button
+    bool mergeMenuIntoLogo;
+    // skip checking for updates at startup only
+    bool skipStartupUpdateCheck;
     // actual resolution of the main screen in DPI (if this value isn't
     // positive, the system's UI setting is used)
     int customScreenDPI;
@@ -839,7 +841,8 @@ static const FieldInfo gGlobalPrefsFields[] = {
     {(size_t)-1, SettingType::Comment,
      (intptr_t)"MoPDF settings | See Help > Manual for the offline reading guide."},
     {(size_t)-1, SettingType::Comment, 0},
-    {offsetof(GlobalPrefs, checkForUpdates), SettingType::Bool, false},
+    {offsetof(GlobalPrefs, mergeMenuIntoLogo), SettingType::Bool, false},
+    {offsetof(GlobalPrefs, skipStartupUpdateCheck), SettingType::Bool, false},
     {offsetof(GlobalPrefs, customScreenDPI), SettingType::Int, 0},
     {offsetof(GlobalPrefs, defaultDisplayMode), SettingType::String, (intptr_t)"automatic"},
     {offsetof(GlobalPrefs, defaultZoom), SettingType::String, (intptr_t)"fit page"},
@@ -929,7 +932,8 @@ static const FieldInfo gGlobalPrefsFields[] = {
 };
 static const StructInfo gGlobalPrefsInfo = {
     sizeof(GlobalPrefs), dimofi(gGlobalPrefsFields), gGlobalPrefsFields,
-    "\0\0CheckForUpdates\0CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
+    "\0\0MergeMenuIntoLogo\0SkipStartupUpdateCheck\0"
+    "CustomScreenDPI\0DefaultDisplayMode\0DefaultZoom\0EnableTeXEnhancements\0EscToExit\0FullPathI"
     "nTitle\0InverseSearchCmdLine\0LazyLoading\0MainWindowBackground\0NoHomeTab\0HomePageSortByFrequentlyRead\0ReloadMo"
     "difiedDocuments\0RememberOpenedFiles\0RememberStatePerDocument\0RestoreSession\0ReuseInstance\0ShowMenubar\0ShowTo"
     "olbar\0FloatingToolbar\0FloatingToolbarX\0FloatingToolbarY\0FloatingToolbarCollapsed\0ToolbarOverrides\0SeamlessContinuous\0"

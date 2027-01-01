@@ -9,6 +9,7 @@ void RegisterCaptionWndClass();
 LRESULT CustomCaptionFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool* callDef, MainWindow* win);
 void PaintParentBackground(HWND hwnd, HDC hdc);
 void RelayoutCaption(MainWindow* win);
+void RefreshCaptionMenus();
 void SetCaptionButtonsRtl(CaptionInfo*, bool isRtl);
 void CaptionUpdateUI(MainWindow*, CaptionInfo*);
 void DeleteCaption(CaptionInfo*);

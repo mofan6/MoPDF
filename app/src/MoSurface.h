@@ -9,7 +9,7 @@ constexpr const wchar_t* uiFace=L"HarmonyOS Sans SC Medium";
 const char* local(const char* key,const char* simplified,const char* english=nullptr);
 const wchar_t* ui(const char* key,const char* simplified,const char* english=nullptr);
 void registerFace(ByteSlice& prepared);
-void captionMark(HDC,int,int,int);
+void captionMark(HDC,int,int,int,bool hot);
 void settings(MainWindow*);
 void toggleReadingOption(MainWindow*, int);
 bool pdfiumAvailable();

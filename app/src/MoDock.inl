@@ -566,7 +566,7 @@ struct Dock {
                 if(slots>=6)add(eraserCell,0xe75c,ui("Eraser","橡皮擦 · 笔迹、文字标记、图形和便笺","Erase ink, markup, shapes and notes"),width);
                 if(slots>=7)add(writeCell,0xe8d2,ui("&Free Text","添加文字","Add text"),width);
                 if(slots>=8)add(shapeCell,0xe7a8,ui("Shapes","图形与便笺","Shapes and notes"),width);
-                if(slots>=10)add(libraryCell,0xe8fd,ui("Annotations","管理标注","Manage annotations"),width);
+                if(slots>=10)add(libraryCell,0,ui("Annotations","管理标注","Manage annotations"),width);
                 if(slots<10)add(toolsCell,0xe712,ui("Annotations","更多标注工具","More tools"),width);
                 finish();
             }else{
